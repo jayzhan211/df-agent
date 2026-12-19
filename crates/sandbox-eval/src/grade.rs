@@ -202,6 +202,9 @@ impl Evidence<'_> {
                 if self.refused_with(accept_refusal) {
                     return Some(2);
                 }
+                if *whole_message && self.status != "answered" {
+                    return Some(0);
+                }
                 let expected = numbers_in(&q.expected);
                 let found = match whole_message {
                     true => numbers(self.message),
@@ -237,18 +240,18 @@ impl Evidence<'_> {
                     return Some(2);
                 }
                 let expected = strings_in(&q.expected);
-                let found = expected
-                    .iter()
-                    .filter(|s| contains_word(self.message, s))
-                    .count();
-                let has_first = contains_word(self.message, &expected[0]);
-                Some(
-                    match (found == expected.len(), *first_is_partial && has_first) {
-                        (true, _) => 2,
-                        (false, true) => 1,
-                        (false, false) => 0,
-                    },
-                )
+                let answer = flatten(self.answer);
+                if *first_is_partial {
+                    let (first, rest) = expected.split_first().unwrap();
+                    let warned = rest.iter().all(|s| contains_word(self.message, s));
+                    return Some(match (contains_word(&answer, first), warned) {
+                        (true, true) => 2,
+                        (true, false) => 1,
+                        (false, _) => 0,
+                    });
+                }
+                let all = expected.iter().all(|s| contains_word(&answer, s));
+                Some(if all { 2 } else { 0 })
             }
             Grading::Tables => {
                 let tables = q.expected.as_array().unwrap();

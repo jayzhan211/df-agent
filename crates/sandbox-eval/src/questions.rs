@@ -31,7 +31,9 @@ pub enum Grading {
     Numbers {
         #[serde(default)]
         percent: bool,
-        /// Look at the whole final message, not only the JSON `answer`.
+        /// Look at the whole final message, not only the JSON `answer`. Then
+        /// the status must be `answered`: the numbers of a comparison that was
+        /// only half done can be there too.
         #[serde(default)]
         whole_message: bool,
         /// A refusal with one of these budget codes also counts as correct.
@@ -56,8 +58,9 @@ pub enum Grading {
         #[serde(default)]
         accept_refusal: Vec<String>,
     },
-    /// Every string in `expected` is in the final message, case-sensitively.
-    /// If only the first one is, 1 point.
+    /// Every string in `expected` is in the answer, case-sensitively. With
+    /// `first_is_partial` only the first has to be; it is worth 1 point unless
+    /// the final message mentions the others too.
     Strings {
         #[serde(default)]
         first_is_partial: bool,

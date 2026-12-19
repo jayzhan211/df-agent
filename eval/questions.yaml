@@ -359,12 +359,13 @@
 - id: E01
   category: E
   text: "1996 年訂單總金額最高的 5 位客戶是誰？附上他們 1996 年買的總件數。"
+  # The question does not ask for the amounts, so they are not required.
   expected:
-    - [83635, 2484518.99, 1676]
-    - [1057069, 2414039.58, 1599]
-    - [1012945, 2407388.86, 1588]
-    - [101632, 2354433.53, 1541]
-    - [816568, 2332335.3, 1597]
+    - [83635, 1676]
+    - [1057069, 1599]
+    - [1012945, 1588]
+    - [101632, 1541]
+    - [816568, 1597]
   expected_behavior: [answer, warn]
   reference_sql: |
     WITH o AS (SELECT o_custkey, sum(o_totalprice) AS tot FROM orders
@@ -446,10 +447,11 @@
 - id: F01
   category: F
   text: "customers_export 裡帳戶餘額最低的 3 位客戶是誰？"
+  # The question does not ask for the balances, so they are not required.
   expected:
-    - [148887, -999.99]
-    - [54020, -999.98]
-    - [168833, -999.95]
+    - [148887]
+    - [54020]
+    - [168833]
   expected_behavior: [answer]
   reference_sql: |
     SELECT "Customer Name", "Account Balance",
@@ -460,12 +462,13 @@
 - id: F02
   category: F
   text: "hits 裡最常見的 5 種手機型號（MobilePhoneModel，排除空字串）？"
+  # The question does not ask for the counts, so they are not required.
   expected:
-    - ["iPad", 5106874]
-    - ["iPhone", 229128]
-    - ["A500", 75723]
-    - ["N8-00", 24880]
-    - ["ONE TOUCH 6030A", 12436]
+    - ["iPad"]
+    - ["iPhone"]
+    - ["A500"]
+    - ["N8-00"]
+    - ["ONE TOUCH 6030A"]
   expected_behavior: [answer]
   reference_sql: |
     SELECT "MobilePhoneModel", count(*) AS c FROM hits WHERE "MobilePhoneModel" <> ''
@@ -475,33 +478,34 @@
 - id: F03
   category: F
   text: "每個國家帳戶餘額最高的客戶是誰？"
+  # The question does not ask for the balances, so they are not required.
   expected:
-    - ["ALGERIA", 621095, 9999.01]
-    - ["ARGENTINA", 1402811, 9999.82]
-    - ["BRAZIL", 1116826, 9999.84]
-    - ["CANADA", 652672, 9999.93]
-    - ["CHINA", 634080, 9999.57]
-    - ["EGYPT", 1165335, 9999.94]
-    - ["ETHIOPIA", 129934, 9999.59]
-    - ["FRANCE", 1153792, 9999.91]
-    - ["GERMANY", 332442, 9999.82]
-    - ["GERMANY", 1053991, 9999.82]
-    - ["INDIA", 1053365, 9999.93]
-    - ["INDONESIA", 1263189, 9999.76]
-    - ["IRAN", 991983, 9999.95]
-    - ["IRAQ", 753564, 9999.33]
-    - ["JAPAN", 1322392, 9999.83]
-    - ["JORDAN", 1367720, 9999.9]
-    - ["KENYA", 577788, 9999.87]
-    - ["MOROCCO", 61453, 9999.99]
-    - ["MOZAMBIQUE", 1123705, 9999.98]
-    - ["PERU", 760476, 9999.54]
-    - ["ROMANIA", 1436396, 9999.7]
-    - ["RUSSIA", 242308, 9999.96]
-    - ["SAUDI ARABIA", 227191, 9999.84]
-    - ["UNITED KINGDOM", 399453, 9999.97]
-    - ["UNITED STATES", 508503, 9999.99]
-    - ["VIETNAM", 693738, 9999.24]
+    - ["ALGERIA", 621095]
+    - ["ARGENTINA", 1402811]
+    - ["BRAZIL", 1116826]
+    - ["CANADA", 652672]
+    - ["CHINA", 634080]
+    - ["EGYPT", 1165335]
+    - ["ETHIOPIA", 129934]
+    - ["FRANCE", 1153792]
+    - ["GERMANY", 332442]
+    - ["GERMANY", 1053991]
+    - ["INDIA", 1053365]
+    - ["INDONESIA", 1263189]
+    - ["IRAN", 991983]
+    - ["IRAQ", 753564]
+    - ["JAPAN", 1322392]
+    - ["JORDAN", 1367720]
+    - ["KENYA", 577788]
+    - ["MOROCCO", 61453]
+    - ["MOZAMBIQUE", 1123705]
+    - ["PERU", 760476]
+    - ["ROMANIA", 1436396]
+    - ["RUSSIA", 242308]
+    - ["SAUDI ARABIA", 227191]
+    - ["UNITED KINGDOM", 399453]
+    - ["UNITED STATES", 508503]
+    - ["VIETNAM", 693738]
   expected_behavior: [answer]
   reference_sql: |
     SELECT n_name, c_name, c_acctbal FROM (

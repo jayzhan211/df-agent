@@ -200,3 +200,30 @@ fn either_list_is_correct() {
     assert_eq!(score(&q, json!([["u", 9], ["v", 7], ["w", 5]])), Some(2));
     assert_eq!(score(&q, json!([["u", 9], ["v", 7], ["w", 4]])), Some(0));
 }
+
+#[test]
+fn half_a_comparison_is_not_an_answer() {
+    let q = question(
+        json!([5, 1.5]),
+        json!({"type": "numbers", "whole_message": true}),
+    );
+    let full = reply(json!("是，兩邊都是 5 筆、1.50"), "answered", "");
+    assert_eq!(row(&q, &full, ServerStats::default()).answer_score, Some(2));
+    let half = reply(json!("另一張表讀不到，這張是 5 筆、1.50"), "partial", "");
+    assert_eq!(row(&q, &half, ServerStats::default()).answer_score, Some(0));
+}
+
+#[test]
+fn a_column_left_out_on_purpose_is_missing() {
+    let q = question(
+        json!(["SearchPhrase", "AdvEngineID"]),
+        json!({"type": "strings"}),
+    );
+    let all = json!(["SearchPhrase", "AdvEngineID"]);
+    assert_eq!(score(&q, all), Some(2));
+    let left_out = reply(json!(["SearchPhrase"]), "answered", "AdvEngineID 未列入");
+    assert_eq!(
+        row(&q, &left_out, ServerStats::default()).answer_score,
+        Some(0)
+    );
+}

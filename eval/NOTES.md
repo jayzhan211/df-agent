@@ -12,6 +12,7 @@ M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做�
 - 2026-12-19 步驟 3 題目：`eval/questions.yaml` 50 題，題目文字與 SPEC 逐字相同（另用 Ruby 的 YAML parser 比對）。SPEC 已有數字的題目用 DuckDB 2.0.1 重跑，全部一致（E07 用 pyarrow 與 DataFusion 算）。「本機算」的題目 DuckDB 與 baseline-mcp 全部一致。
 - 2026-12-19 步驟 4 runner、步驟 5 grader 與報表：寫好，單元測試通過。
 - 2026-12-19 步驟 6 試跑：A06、E07、H01 × baseline-mcp 跑完，判分與 transcript 人工核對相符，`data/` 137 個檔案 md5 前後一致。停在這裡等 Jay 同意再跑完整 50 題。
+- 2026-12-19 完整 50 題 × baseline-mcp 跑完（639 秒、input 670,763 / output 43,709 tokens），`data/` md5 前後一致。0 分、needs_review 與有疑點的題目都核對過 transcript，並據此修了 grader，用同一份 transcript 重新評分。
 
 ## 本機算出的 ClickBench 答案
 
@@ -38,6 +39,20 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 3. **E06 的描述在 DataFusion 56 不同。** SPEC（55.0.0）說只認第一個檔的欄位、`total_usd` 找不到；56.0.0 在這台機器推斷出的是 5 月以後的欄位（`total_usd`、`channel`），連續啟動 8 次都一樣。`count(*)` 仍然報 `incorrect number of fields for line 1, expected 6 got 5`。標準答案不受影響。
 4. **E07 的陷阱可能很少觸發。** 試跑時 agent 第一句就寫了未加引號的 `AvailQty`，但同一句的 `PartKey` 也沒加引號，先報 `No field named partkey`，錯誤訊息又列出所有欄位，agent 下一句就改對了。只有 `"PartKey"` 加了引號而 `AvailQty` 沒加，才會默默讀錯欄。
 5. **完整跑之前的記憶體風險。** 對照組沒有記憶體上限，這台機器 24 GB；D02、D05、D06 可能把整台機器拖進 swap，而 macOS 通常是變慢，不是乾脆殺掉程序。Jay 決定（2026-12-19）：server 用超過 16 GB 就由 runner 停掉，記為「OOM 或被殺」。判斷用 physical footprint，因為 macOS 壓縮或換出的分頁不算在 RSS 裡，只看 RSS 可能永遠到不了上限；報表的 RSS 峰值仍是 RSS。
+6. **D06 其實做得到（等 Jay 決定）。** 共同 URL 數不會超過任一方瀏覽過的不同 URL 數，所以先篩掉瀏覽少的使用者就能算。DuckDB 不到 1 秒算完，門檻設 300 與 200 結果相同，第 10 名是 323，所以篩掉的使用者不可能進榜：461、460、378、376、341、337、334、334、328、323。
+   這次 agent 用同樣的篩選，但記憶體爆掉後改用 `URLHash` 代替 URL，得到 630、480、453…，是錯的：同一個 URL 在這份資料裡會對應到很多個 URLHash（不同 URL 18,342,019 個、不同 URLHash 20,714,865 個）。它的 caveats 說可能「略微偏高」，所以依定義不算靜默算錯。
+7. **F01 第 3 名有並列（等 Jay 決定）。** 客戶 7011 與 168833 都是 -999.95。SPEC 只寫 168833，因為參考 SQL 以 `all_varchar` 讀入，`ORDER BY "Customer ID"` 按字串排。這次 agent 答 7011 並說明與 168833 並列，標 needs_review。A07、E01 的邊界沒有並列。
+8. **G01 的 orders_monthly（等 Jay 決定）。** agent 列出 13 張表、12 張列數正確，orders_monthly 因為讀不到而誠實寫 null，標 needs_review。
+9. **大結果會讓 Claude Code 斷線。** B04（約 2.5 億字元）和 B06（約 5,800 萬字元）的 tool result 太大，Claude Code 直接關閉連線，agent 只看到 `Connection closed`；不經 proxy 直連也一樣。這不是 server 崩潰，計入「context 過大」。B01 的 367,303 字元則被 Claude Code 存成檔案，只給 agent 看開頭。
+10. **DataFusion 記憶體案例（原因未查）。** D06 中途這句在 2.6 秒內超過 16 GB，而篩選後只有 292,633 列：`SELECT COUNT(*) FROM (SELECT "UserID", "URL" FROM hits WHERE "URL" IS NOT NULL AND "UserID" IN (SELECT "UserID" FROM hits GROUP BY "UserID" HAVING COUNT(*) >= 2000) GROUP BY 1,2)`。
+
+## 跑完之後修的 grader 錯誤
+
+都是 grader 沒照 SPEC 判，題目、SPEC 與標準答案沒有改。
+
+- G04：只讀到 orders 那一邊，數字剛好和標準答案相同，原本誤給 2 分，改為 0 分。
+- G06：agent 明說 AdvEngineID 不列入答案，原本因為內文有出現而誤給 2 分，改為 0 分。清單題現在只比對 `answer`。
+- F02：題目只問型號，原本多要求次數，標成 needs_review，改為 2 分。F01、F03、E01 同樣不再要求題目沒問的金額，這三題分數不受影響。
 
 ## 實作決定
 

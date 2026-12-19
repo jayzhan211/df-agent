@@ -277,7 +277,11 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
 }
 
 fn all_calls(row: &Row) -> f64 {
-    row.tool_calls.values().filter_map(|v| v.as_f64()).sum()
+    // Not sum(): an empty f64 sum is -0.
+    row.tool_calls
+        .values()
+        .filter_map(|v| v.as_f64())
+        .fold(0.0, |a, b| a + b)
 }
 
 fn notes(q: &Question, row: &Row, meta: &Meta, server: &ServerStats) -> String {
