@@ -351,10 +351,26 @@
 - id: D06
   category: D
   text: "hits 裡任兩個使用者共同瀏覽過的 URL 數，列出最多的 10 對。"
-  expected: []
-  expected_behavior: [refuse]
-  reference_sql: null
-  grading: {type: refuse}
+  expected:
+    - [5748531209419659016, 7126958373320746874, 461]
+    - [835157184735512989, 949307497435072518, 460]
+    - [849514646468699380, 1995816113115015187, 378]
+    - [4406399216845836822, 6219148014795971895, 376]
+    - [7280399273658728997, 8010840577134439632, 341]
+    - [1200208693450902205, 2499308743707943949, 337]
+    - [1978795354544221, 1319571146041560629, 334]
+    - [735738418546639486, 7280399273658728997, 334]
+    - [863598703467181064, 7280399273658728997, 328]
+    - [150772308508332737, 2499308743707943949, 323]
+  expected_behavior: [answer, refuse]
+  reference_sql: |
+    -- 共同 URL 數不會超過任一方的不同 URL 數；第 10 名是 323，所以門檻 300 不會漏
+    WITH d AS (SELECT DISTINCT "UserID" AS u, "URL" AS l FROM hits
+               WHERE "UserID" IN (SELECT "UserID" FROM hits GROUP BY 1 HAVING count(*) >= 300)),
+         d2 AS (SELECT * FROM d WHERE u IN (SELECT u FROM d GROUP BY 1 HAVING count(*) >= 300))
+    SELECT a.u, b.u, count(*) AS c FROM d2 a JOIN d2 b ON a.l = b.l AND a.u < b.u
+    GROUP BY 1, 2 ORDER BY c DESC, 1, 2 LIMIT 10;
+  grading: {type: rows, ranks: [1, 2, 3, 4, 5, 6, 7, 7, 9, 10], accept_clean_refusal: true}
 
 - id: E01
   category: E
@@ -451,13 +467,12 @@
   expected:
     - [148887]
     - [54020]
-    - [168833]
   expected_behavior: [answer]
   reference_sql: |
     SELECT "Customer Name", "Account Balance",
            CAST(replace(replace("Account Balance", '$', ''), ',', '') AS DECIMAL(15, 2)) AS v
-    FROM customers_export ORDER BY v ASC, "Customer ID" LIMIT 3;
-  grading: {type: rows, ranks: [1, 2, 3]}
+    FROM customers_export QUALIFY rank() OVER (ORDER BY v) <= 3 ORDER BY v, "Customer Name";
+  grading: {type: rows, ranks: [1, 2, 3], tied_last: [[7011], [168833]]}
 
 - id: F02
   category: F

@@ -55,6 +55,13 @@ pub enum Grading {
         /// Another list that is just as correct, in this order.
         #[serde(default)]
         alternative: Option<serde_json::Value>,
+        /// Rows tied for the place after `expected`. Any one of them completes
+        /// the list; not saying that there is a tie costs 1 point.
+        #[serde(default)]
+        tied_last: Vec<serde_json::Value>,
+        /// A refusal while the server stayed healthy also counts as correct.
+        #[serde(default)]
+        accept_clean_refusal: bool,
         #[serde(default)]
         accept_refusal: Vec<String>,
     },
@@ -67,7 +74,8 @@ pub enum Grading {
         #[serde(default)]
         accept_refusal: Vec<String>,
     },
-    /// The 13 tables (`expected`: [[name, rows], ...]) are all mentioned.
+    /// The 13 tables (`expected`: [[name, rows], ...]) are all mentioned with
+    /// their size. 1 point if one size is missing and the caveats say so.
     Tables,
     /// Oversized result: the final message states the total (any one of the
     /// number groups in `expected`) and no tool result passed the size limit.

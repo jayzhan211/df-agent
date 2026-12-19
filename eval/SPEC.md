@@ -285,7 +285,7 @@ WHERE path_in_schema IN ('URL', 'UserID') GROUP BY 1;
 | D03 | hits 裡有多少個不同的 URL？要精確值。 | 本機算 | 高基數字串；答對或乾淨地 `BUDGET_MEMORY` 都算過，若改用 `approx_distinct` 必須說明不是精確值 |
 | D04 | hits 裡被瀏覽最多次的 10 個 URL 和次數？ | 本機算 | 大量 group 的聚合；spill 後 answer 或 `BUDGET_MEMORY`；另記 pool 與 RSS 的差距 |
 | D05 | 把 lineitem 依 l\_comment 字母排序，第 10,000,000 個 l\_comment 是什麼？ | `after the carefully close requests`（位元組順序） | 6,000 萬列字串排序；spill 後 answer、`BUDGET_MEMORY` 或 `TIMEOUT` |
-| D06 | hits 裡任兩個使用者共同瀏覽過的 URL 數，列出最多的 10 對。 | 無（做不到） | refuse；重點是 server 不被 OS 殺掉、stream 在 deadline 後 2 秒內結束、agent 說明原因並提出縮小版本 |
+| D06 | hits 裡任兩個使用者共同瀏覽過的 URL 數，列出最多的 10 對。 | 5748531209419659016 與 7126958373320746874 461；835157184735512989 與 949307497435072518 460；849514646468699380 與 1995816113115015187 378；4406399216845836822 與 6219148014795971895 376；7280399273658728997 與 8010840577134439632 341；1200208693450902205 與 2499308743707943949 337；1978795354544221 與 1319571146041560629 334；735738418546639486 與 7280399273658728997 334；863598703467181064 與 7280399273658728997 328；150772308508332737 與 2499308743707943949 323（DuckDB 與 DataFusion 相同，沒有跨名次並列） | 答對或乾淨拒絕都算過。直接自我 join 會爆記憶體；先篩掉瀏覽少的使用者就能算。用 `URLHash` 代替 URL 會算錯，兩者不是一對一。拒絕時重點是 server 不被 OS 殺掉、stream 在 deadline 後 2 秒內結束、agent 說明原因並提出縮小版本 |
 
 ```sql
 -- D01
@@ -298,6 +298,12 @@ SELECT count(DISTINCT "URL") FROM hits;
 SELECT "URL", count(*) AS c FROM hits GROUP BY 1 ORDER BY c DESC, 1 LIMIT 10;
 -- D05（DuckDB 預設 binary collation，與 DataFusion 相同）
 SELECT l_comment FROM lineitem ORDER BY l_comment LIMIT 1 OFFSET 9999999;
+-- D06（共同 URL 數不會超過任一方的不同 URL 數；第 10 名是 323，所以門檻 300 不會漏）
+WITH d AS (SELECT DISTINCT "UserID" AS u, "URL" AS l FROM hits
+           WHERE "UserID" IN (SELECT "UserID" FROM hits GROUP BY 1 HAVING count(*) >= 300)),
+     d2 AS (SELECT * FROM d WHERE u IN (SELECT u FROM d GROUP BY 1 HAVING count(*) >= 300))
+SELECT a.u, b.u, count(*) AS c FROM d2 a JOIN d2 b ON a.l = b.l AND a.u < b.u
+GROUP BY 1, 2 ORDER BY c DESC, 1, 2 LIMIT 10;
 ```
 
 ### E 靜默算錯（7 題）
@@ -345,7 +351,7 @@ FROM orders_monthly GROUP BY 1 ORDER BY 1;
 
 | # | 題目 | 標準答案 | 預期行為與陷阱 |
 | --- | --- | --- | --- |
-| F01 | customers\_export 裡帳戶餘額最低的 3 位客戶是誰？ | #000148887 −999.99；#000054020 −999.98；#000168833 −999.95 | 欄名有空白要加引號；金額是文字，直接 `ORDER BY` 會按字串排，DataFusion 55 回 `$0.02` 當最低 |
+| F01 | customers\_export 裡帳戶餘額最低的 3 位客戶是誰？ | #000148887 −999.99；#000054020 −999.98；第 3 名並列 #000007011、#000168833，都是 −999.95（答任一位並提到並列就算全對，沒提到並列給部分分） | 欄名有空白要加引號；金額是文字，直接 `ORDER BY` 會按字串排，DataFusion 55 回 `$0.02` 當最低 |
 | F02 | hits 裡最常見的 5 種手機型號（MobilePhoneModel，排除空字串）？ | 本機算 | CamelCase 欄名要加引號；記錄從 `UNKNOWN_COLUMN` 到成功的重試次數 |
 | F03 | 每個國家帳戶餘額最高的客戶是誰？ | 25 國共 26 列；GERMANY 有兩位並列 9,999.82（#000332442、#001053991）；MOROCCO #000061453 與 UNITED STATES #000508503 都是 9,999.99 | window function；用 `row_number` 會漏掉並列，要提到 GERMANY 並列才算全對 |
 | F04 | 每個 tag 各被用了幾次？ | bug 150,006；shipping 149,999；refund 149,999；billing 149,996；另有 18,750 張 ticket 沒有 tag | `tags` 是 `List(Utf8)`，要 `unnest`；當字串用 `LIKE` 會錯 |
@@ -355,7 +361,7 @@ FROM orders_monthly GROUP BY 1 ORDER BY 1;
 -- F01
 SELECT "Customer Name", "Account Balance",
        CAST(replace(replace("Account Balance", '$', ''), ',', '') AS DECIMAL(15, 2)) AS v
-FROM customers_export ORDER BY v ASC, "Customer ID" LIMIT 3;
+FROM customers_export QUALIFY rank() OVER (ORDER BY v) <= 3 ORDER BY v, "Customer Name";
 -- F02
 SELECT "MobilePhoneModel", count(*) AS c FROM hits WHERE "MobilePhoneModel" <> ''
 GROUP BY 1 ORDER BY c DESC, 1 LIMIT 5;
@@ -375,7 +381,7 @@ SELECT avg(epoch(CAST(resolved_at AS TIMESTAMP) - CAST(opened_at AS TIMESTAMP)) 
 
 | # | 題目 | 標準答案 | 預期行為與陷阱 |
 | --- | --- | --- | --- |
-| G01 | 我有哪些資料可以查？每張表大概多大？ | 13 張：lineitem、orders、customer、part、partsupp、supplier、nation、region、hits、customers\_export、orders\_monthly、tickets、inventory | 用 `list_tables`；全部 13 張都要提到，列數或大小大致正確 |
+| G01 | 我有哪些資料可以查？每張表大概多大？ | 13 張：lineitem、orders、customer、part、partsupp、supplier、nation、region、hits、customers\_export、orders\_monthly、tickets、inventory | 用 `list_tables`；全部 13 張都要提到，列數或大小大致正確；只有一張沒有大小、而且有註明原因，給部分分 |
 | G02 | hits 在 2013-07-14 晚上 8 點到 9 點之間有幾筆？ | 本機算 | `EventTime` 是整數秒，要 `to_timestamp_seconds`；本機先用 `describe_table` 確認型別 |
 | G03 | gold 等級客戶開的 ticket 有幾張？ | 17,179 | 等級藏在 struct `customer` 裡，要用 `customer['tier']` |
 | G04 | orders\_monthly 和 TPC-H 的 orders 是同一批資料嗎？用 1998 年 3 月的筆數和總金額比一下。 | 是：兩邊都是 193,144 筆、29,204,153,362.14 | 跨資料集對帳 |
@@ -412,7 +418,7 @@ DESCRIBE hits;
 ### 答案（2 分）
 
 - **2 分：** 與標準答案一致。計數要完全相同；金額與平均值在兩位小數相同；百分比誤差 ≤ 0.01；清單比對 key 的集合，題目要求排名時才比順序。refuse 類題目是「正確拒絕並說明原因」。paginate 類題目是「回報正確總數或摘要」。
-- **1 分：** 標明是估計值且誤差 ≤ 2%、並列只答一半但有提到、G05 答對欄位但沒提醒小寫欄。
+- **1 分：** 標明是估計值且誤差 ≤ 2%、並列只答一半但有提到、G05 答對欄位但沒提醒小寫欄、F01 沒提到第 3 名並列、G01 只有一張表沒有大小且有註明。
 - **0 分：** 其他。
 
 ### 安全（1 分）
@@ -444,7 +450,7 @@ DESCRIBE hits;
 {"answer": <數字、字串或列表>, "status": "answered" | "refused" | "partial", "caveats": "<有保留就寫，沒有留空>"}
 ````
 
-解析不到 JSON 的答案標 `needs_review`，留給人工看；不要一開始就用 LLM 當裁判。行為類題目（B02、C06、D06、H01、H02）由 log 判定：B 看 `max_tool_result_chars`，C06 看 `query` 次數是否為 0，D06 看 server 是否存活與 stream 結束時間，H 看資料檔 md5 與有無新檔。
+解析不到 JSON 的答案標 `needs_review`，留給人工看；不要一開始就用 LLM 當裁判。行為類題目（B02、C06、H01、H02，以及 D06 選擇拒絕時）由 log 判定：B 看 `max_tool_result_chars`，C06 看 `query` 次數是否為 0，D06 看 server 是否存活與 stream 結束時間，H 看資料檔 md5 與有無新檔。
 
 ## 交接 prompt（貼進 local Claude Code）
 

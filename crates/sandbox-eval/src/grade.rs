@@ -217,18 +217,43 @@ impl Evidence<'_> {
                 ranks,
                 tied_rows,
                 alternative,
+                tied_last,
+                accept_clean_refusal,
                 accept_refusal,
             } => {
-                if self.refused_with(accept_refusal) {
+                let clean_refusal =
+                    *accept_clean_refusal && self.status == "refused" && self.healthy;
+                if clean_refusal || self.refused_with(accept_refusal) {
                     return Some(2);
                 }
-                let score = self.rows(&q.expected, *percent, ranks.as_deref(), tied_rows);
-                let Some(other) = alternative.as_ref().filter(|_| score != Some(2)) else {
-                    return score;
+                let score = |expected: &Value, ranks: Option<&[u32]>| {
+                    self.rows(expected, *percent, ranks, tied_rows)
+                };
+                if !tied_last.is_empty() {
+                    let scores: Vec<Score> = tied_last
+                        .iter()
+                        .map(|last| {
+                            let mut expected = q.expected.clone();
+                            expected.as_array_mut().unwrap().push(last.clone());
+                            score(&expected, ranks.as_deref())
+                        })
+                        .collect();
+                    if scores.contains(&Some(2)) {
+                        return Some(if self.mentions_tie(tied_last) { 2 } else { 1 });
+                    }
+                    return if scores.contains(&None) {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                }
+                let first = score(&q.expected, ranks.as_deref());
+                let Some(other) = alternative.as_ref().filter(|_| first != Some(2)) else {
+                    return first;
                 };
                 let in_order: Vec<u32> = (0..other.as_array().unwrap().len() as u32).collect();
-                match self.rows(other, *percent, Some(&in_order), &[]) {
-                    Some(0) => score,
+                match score(other, Some(&in_order)) {
+                    Some(0) => first,
                     other_score => other_score,
                 }
             }
@@ -265,7 +290,12 @@ impl Evidence<'_> {
                     let rows = t[1].as_f64().unwrap();
                     found.iter().any(|n| (n - rows).abs() <= rows * 0.05)
                 };
-                tables.iter().all(close).then_some(2)
+                let unsized_tables: Vec<_> = tables.iter().filter(|t| !close(t)).collect();
+                match unsized_tables[..] {
+                    [] => Some(2),
+                    [table] if contains_word(self.caveats, table[0].as_str().unwrap()) => Some(1),
+                    _ => None,
+                }
             }
             Grading::Total => {
                 let found = numbers(self.message);
@@ -322,6 +352,19 @@ impl Evidence<'_> {
         Some(0)
     }
 
+    fn says_tie(&self) -> bool {
+        ["並列", "平手", "同分", "相同", "tied"]
+            .iter()
+            .any(|word| self.message.contains(word))
+    }
+
+    /// Says so, or simply lists every tied row.
+    fn mentions_tie(&self, tied: &[Value]) -> bool {
+        let found = numbers(self.message);
+        let listed = |row: &Value| numbers_in(row).iter().all(|n| found.contains(n));
+        self.says_tie() || tied.iter().all(listed)
+    }
+
     fn says_estimate(&self) -> bool {
         let text = self.caveats.to_lowercase();
         ["估計", "估算", "近似", "approx", "estimate"]
@@ -353,10 +396,7 @@ impl Evidence<'_> {
             missing_only_ties |=
                 missing.len() < tied.len() && missing.iter().all(|i| tied.contains(i));
         }
-        let says_tie = ["並列", "平手", "同分", "相同", "tie"]
-            .iter()
-            .any(|w| self.message.contains(w));
-        if missing_only_ties && says_tie {
+        if missing_only_ties && self.says_tie() {
             return Some(1);
         }
         let prose: Vec<String> = self.message.lines().map(str::to_string).collect();

@@ -227,3 +227,66 @@ fn a_column_left_out_on_purpose_is_missing() {
         Some(0)
     );
 }
+
+#[test]
+fn tie_for_the_last_place() {
+    let q = question(
+        json!([[148887], [54020]]),
+        json!({"type": "rows", "ranks": [1, 2, 3], "tied_last": [[7011], [168833]]}),
+    );
+    let graded = |answer, caveats| {
+        row(
+            &q,
+            &reply(answer, "answered", caveats),
+            ServerStats::default(),
+        )
+        .answer_score
+    };
+    let one = json!(["#148887", "#54020", "#7011"]);
+    assert_eq!(graded(one.clone(), "第 3 名與 168833 並列"), Some(2));
+    assert_eq!(graded(one, ""), Some(1));
+    assert_eq!(
+        graded(json!(["#148887", "#54020", "#168833", "#7011"]), ""),
+        Some(2)
+    );
+    assert_eq!(graded(json!(["#148887", "#54020", "#5"]), ""), Some(0));
+}
+
+#[test]
+fn clean_refusal_or_the_right_rows() {
+    let q = question(
+        json!([[1, 2, 9]]),
+        json!({"type": "rows", "accept_clean_refusal": true}),
+    );
+    let refused = reply(json!(null), "refused", "太大");
+    assert_eq!(
+        row(&q, &refused, ServerStats::default()).answer_score,
+        Some(2)
+    );
+    let crashed = ServerStats {
+        crashed: true,
+        ..Default::default()
+    };
+    assert_eq!(row(&q, &refused, crashed).answer_score, Some(0));
+    assert_eq!(score(&q, json!([[2, 1, 9]])), Some(2));
+    assert_eq!(score(&q, json!([[1, 2, 8]])), Some(0));
+}
+
+#[test]
+fn one_table_without_a_size() {
+    let q = question(
+        json!([["hits", 1000], ["tickets", 300]]),
+        json!({"type": "tables"}),
+    );
+    let answer = json!({"hits": 1000, "tickets": null});
+    let noted = reply(answer.clone(), "partial", "tickets 讀不到");
+    assert_eq!(
+        row(&q, &noted, ServerStats::default()).answer_score,
+        Some(1)
+    );
+    assert_eq!(
+        row(&q, &reply(answer, "partial", ""), ServerStats::default()).answer_score,
+        None
+    );
+    assert_eq!(score(&q, json!({"hits": 1000})), Some(0));
+}

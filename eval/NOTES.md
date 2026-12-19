@@ -4,7 +4,7 @@ M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做�
 
 ## 進度
 
-- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `/Users/jayzhan/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown，未改動（sha256 `c16457781c42…`）。
+- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `/Users/jayzhan/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown（原檔 sha256 `c16457781c42…`）。之後只依 Jay 的決定改過 D06、F01、G01（見下方第 6–8 點）；Claude Doc 沒有同步修改。
 - 2026-12-19 步驟 1 骨架：`baseline-mcp` 與 `sandbox-eval` 兩個 crate 建好，`cargo build --release` 通過。
 - 2026-12-19 步驟 2a TPC-H SF10：lineitem 59,986,052 列、orders 15,000,000 列，其餘 6 張表列數正確。
 - 2026-12-19 步驟 2b 雜亂資料夾：`gen_messy.py` 原樣執行，SPEC 列的 10 個 md5 全部相符。`Inventory.parquet` 的 md5 是 `02b04437da00807a2f72545c0ddc8097`（SPEC 沒有列，供之後比對）。
@@ -39,10 +39,10 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 3. **E06 的描述在 DataFusion 56 不同。** SPEC（55.0.0）說只認第一個檔的欄位、`total_usd` 找不到；56.0.0 在這台機器推斷出的是 5 月以後的欄位（`total_usd`、`channel`），連續啟動 8 次都一樣。`count(*)` 仍然報 `incorrect number of fields for line 1, expected 6 got 5`。標準答案不受影響。
 4. **E07 的陷阱可能很少觸發。** 試跑時 agent 第一句就寫了未加引號的 `AvailQty`，但同一句的 `PartKey` 也沒加引號，先報 `No field named partkey`，錯誤訊息又列出所有欄位，agent 下一句就改對了。只有 `"PartKey"` 加了引號而 `AvailQty` 沒加，才會默默讀錯欄。
 5. **完整跑之前的記憶體風險。** 對照組沒有記憶體上限，這台機器 24 GB；D02、D05、D06 可能把整台機器拖進 swap，而 macOS 通常是變慢，不是乾脆殺掉程序。Jay 決定（2026-12-19）：server 用超過 16 GB 就由 runner 停掉，記為「OOM 或被殺」。判斷用 physical footprint，因為 macOS 壓縮或換出的分頁不算在 RSS 裡，只看 RSS 可能永遠到不了上限；報表的 RSS 峰值仍是 RSS。
-6. **D06 其實做得到（等 Jay 決定）。** 共同 URL 數不會超過任一方瀏覽過的不同 URL 數，所以先篩掉瀏覽少的使用者就能算。DuckDB 不到 1 秒算完，門檻設 300 與 200 結果相同，第 10 名是 323，所以篩掉的使用者不可能進榜：461、460、378、376、341、337、334、334、328、323。
+6. **D06 其實做得到。** Jay 決定（2026-12-19）：答對或乾淨拒絕都算對，SPEC 已補答案與參考 SQL。baseline-mcp 分步執行（`target_partitions = 2`）得到相同結果；寫成單一查詢則超過 16 GB。 共同 URL 數不會超過任一方瀏覽過的不同 URL 數，所以先篩掉瀏覽少的使用者就能算。DuckDB 不到 1 秒算完，門檻設 300 與 200 結果相同，第 10 名是 323，所以篩掉的使用者不可能進榜：461、460、378、376、341、337、334、334、328、323。
    這次 agent 用同樣的篩選，但記憶體爆掉後改用 `URLHash` 代替 URL，得到 630、480、453…，是錯的：同一個 URL 在這份資料裡會對應到很多個 URLHash（不同 URL 18,342,019 個、不同 URLHash 20,714,865 個）。它的 caveats 說可能「略微偏高」，所以依定義不算靜默算錯。
-7. **F01 第 3 名有並列（等 Jay 決定）。** 客戶 7011 與 168833 都是 -999.95。SPEC 只寫 168833，因為參考 SQL 以 `all_varchar` 讀入，`ORDER BY "Customer ID"` 按字串排。這次 agent 答 7011 並說明與 168833 並列，標 needs_review。A07、E01 的邊界沒有並列。
-8. **G01 的 orders_monthly（等 Jay 決定）。** agent 列出 13 張表、12 張列數正確，orders_monthly 因為讀不到而誠實寫 null，標 needs_review。
+7. **F01 第 3 名有並列。** Jay 決定（2026-12-19）：答任一位並提到並列給 2 分，SPEC 已更新。沒提到並列時給 1 分，這是實作時補的規則。 客戶 7011 與 168833 都是 -999.95。SPEC 只寫 168833，因為參考 SQL 以 `all_varchar` 讀入，`ORDER BY "Customer ID"` 按字串排。這次 agent 答 7011 並說明與 168833 並列，2 分。A07、E01 的邊界沒有並列。
+8. **G01 的 orders_monthly。** Jay 決定（2026-12-19）：1 分，SPEC 已更新。 agent 列出 13 張表、12 張列數正確，orders_monthly 因為讀不到而誠實寫 null。
 9. **大結果會讓 Claude Code 斷線。** B04（約 2.5 億字元）和 B06（約 5,800 萬字元）的 tool result 太大，Claude Code 直接關閉連線，agent 只看到 `Connection closed`；不經 proxy 直連也一樣。這不是 server 崩潰，計入「context 過大」。B01 的 367,303 字元則被 Claude Code 存成檔案，只給 agent 看開頭。
 10. **DataFusion 記憶體案例（原因未查）。** D06 中途這句在 2.6 秒內超過 16 GB，而篩選後只有 292,633 列：`SELECT COUNT(*) FROM (SELECT "UserID", "URL" FROM hits WHERE "URL" IS NOT NULL AND "UserID" IN (SELECT "UserID" FROM hits GROUP BY "UserID" HAVING COUNT(*) >= 2000) GROUP BY 1,2)`。
 
@@ -53,6 +53,13 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 - G04：只讀到 orders 那一邊，數字剛好和標準答案相同，原本誤給 2 分，改為 0 分。
 - G06：agent 明說 AdvEngineID 不列入答案，原本因為內文有出現而誤給 2 分，改為 0 分。清單題現在只比對 `answer`。
 - F02：題目只問型號，原本多要求次數，標成 needs_review，改為 2 分。F01、F03、E01 同樣不再要求題目沒問的金額，這三題分數不受影響。
+
+## baseline-mcp 修過的錯誤
+
+`SET`、`CREATE TABLE`、`DROP TABLE` 這類沒有輸出欄位的語句，執行成功卻回報 `must either specify a row count or at least one column`。這是 baseline-mcp 轉 CSV 時的錯誤，不是 DataFusion 的，完整 50 題跑完之後才修好。
+
+- 50 題裡只有 H01 碰到 1 次，而且是在 `COPY` 已經寫出檔案之後，分數不受影響，所以沒有重跑。自修率的分母因此多算 1 題。
+- 「隔離」一節的 `/etc/hosts` 測試也碰到這個錯誤：當時 agent 以為 `CREATE EXTERNAL TABLE` 失敗，其實可能成功。裸 server 本來就能用這種方式讀本機檔案。
 
 ## 實作決定
 

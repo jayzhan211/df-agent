@@ -50,6 +50,10 @@ async fn run(ctx: &SessionContext, sql: &str) -> Result<String> {
     let df = ctx.sql(sql).await?;
     let schema = df.schema().as_arrow().clone();
     let mut batches = df.collect().await?;
+    if schema.fields().is_empty() {
+        // SET, CREATE TABLE and the like succeed without a result.
+        return Ok(String::new());
+    }
     if batches.is_empty() {
         // Still emit the header line.
         batches.push(RecordBatch::new_empty(schema.into()));
