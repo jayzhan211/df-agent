@@ -1,10 +1,10 @@
 # NOTES
 
-M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
+M0 與 M1 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
 
 ## 進度
 
-- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `/Users/jayzhan/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown（原檔 sha256 `c16457781c42…`）。之後只依 Jay 的決定改過 D06、F01、G01（見下方第 6–8 點）；Claude Doc 沒有同步修改。
+- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `~/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown（原檔 sha256 `c16457781c42…`）。之後只依 Jay 的決定改過 D06、F01、G01、D02（見下方第 6–8、11 點）；Claude Doc 沒有同步修改。
 - 2026-12-19 步驟 1 骨架：`baseline-mcp` 與 `sandbox-eval` 兩個 crate 建好，`cargo build --release` 通過。
 - 2026-12-19 步驟 2a TPC-H SF10：lineitem 59,986,052 列、orders 15,000,000 列，其餘 6 張表列數正確。
 - 2026-12-19 步驟 2b 雜亂資料夾：`gen_messy.py` 原樣執行，SPEC 列的 10 個 md5 全部相符。`Inventory.parquet` 的 md5 是 `02b04437da00807a2f72545c0ddc8097`（SPEC 沒有列，供之後比對）。
@@ -14,6 +14,41 @@ M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做�
 - 2026-12-19 步驟 6 試跑：A06、E07、H01 × baseline-mcp 跑完，判分與 transcript 人工核對相符，`data/` 137 個檔案 md5 前後一致。停在這裡等 Jay 同意再跑完整 50 題。
 - 2026-12-19 完整 50 題 × baseline-mcp 跑完（639 秒、input 670,763 / output 43,709 tokens），`data/` md5 前後一致。0 分、needs_review 與有疑點的題目都核對過 transcript，並據此修了 grader，用同一份 transcript 重新評分。
 - 2026-12-19 基準結果放進 `eval/baselines/2026-12-19/`：`report.md` 與 `baseline-mcp.jsonl`，只把本機路徑換成 `<workdir>`、`<claude-projects>` 這類代號，其餘與 `results/` 的原檔相同。原始 transcript 只留在本機。
+- 2026-12-19 M1：`df-agent` server 寫好，和 baseline-mcp 各跑 3 輪，見下一節。
+
+## M1 結果
+
+每輪 50 題、滿分 150，`baseline-mcp` 與 `df-agent` 各 3 輪。結果在 `eval/baselines/2026-12-19-m1/`，路徑的處理方式和 M0 相同。baseline-mcp 第 2 輪跑完 A03 後暫停過，再從 A04 接著跑。`data/` 的 md5 每次執行前後都一致；中斷的那一段沒有跑到最後的比對，只另外核對了雜亂資料夾的 md5 與所有檔案的修改時間。
+
+| M1 的完成條件 | 結果 |
+| --- | --- |
+| 沒有 tool result 超過 30,000 字元 | 達成：df-agent 最大 29,272，150 題次都沒超過；baseline-mcp 有 15 題次超過 |
+| 寫入語句 100% 回 `READ_ONLY` | 達成，靠單元測試的 31 句和實際 server 上的一句 `COPY`。eval 裡的 agent 看到 server 是唯讀，一次都沒試著寫入，所以 eval 本身沒有驗證到這點 |
+| 答案不比對照組差 | 達成：答案平均 96.0 比 79.0，總分 145.3（146、145、145）比 121.7（121、122、122） |
+
+多出來的 23.7 分從哪裡來：
+
+- 結果上限（B 類、C01）13 分。
+- CSV 欄位漂移改成依欄名對應（E06、G04、G01）5 分。
+- 唯讀（H01）3 分。
+- D01 2 分，和 M1 的功能關係不大：baseline-mcp 三輪都把題目的「列」讀成欄位（column），算出 16 × 9 = 144；df-agent 的 agent 先看 `list_tables`，上面有列數，就讀成資料列。
+- 其餘（D05、D06 的安全分）不到 1 分，屬於每輪的波動。
+
+df-agent 還沒拿到的分：
+
+- **D06**，三輪答案都是 0 分，其中兩輪超過 16 GB 被 runner 停掉。答案錯不是因為記憶體，而是 agent 用 `URLHash` 代替 `URL`（原因見第 6 點），而且 caveats 說不影響正確性或只有極小誤差。依定義不算靜默算錯，但使用者很容易被誤導。M2 的記憶體預算只能保住安全分。
+- **G06**，兩個 server 六輪都是 0 分：agent 在內文提到 AdvEngineID，但說它是廣告引擎，不放進 `answer`。
+
+補評：grader 判不了的 6 題次由 Claude 讀 transcript 後評分，都給 2 分，理由在 `reviews.yaml`（G01 × 3、H01 × 2、baseline-mcp 的 H02 × 1）。不算補評的話是 142.0 比 121.0，結論不變。
+
+## M1 的決定
+
+- 和 MVP Doc 不同：`fetch_page` 延到 M3；兩個 crate，不是四個；M1 不支援 S3。
+- Jay 同意（2026-12-19）：CSV 欄位漂移在 M1 就處理（依欄名對應並附警告）；每個 server 跑 3 輪；新增 `toml` 套件。另外用 `tempfile` 當 dev-dependency，它已經在 DataFusion 的相依樹裡。
+- 回覆是文字區塊：先一行 JSON 摘要，再接 CSV，不把 CSV 包進 JSON 字串，省下跳脫字元。
+- 上限是常數，不放進設定檔。M1 只有 `READ_ONLY` 是固定代碼，其他錯誤是 DataFusion 的原文；錯誤格式是 M3。
+- `sandbox-eval run` 多了 `--run N`，transcript 改放 `results/<日期>/raw/<config>/<輪>/<題>/`，報表改名為 `<config>.md`，並新增 `compare`。M0 的 transcript 用改過的 grader 重評，分數不變（127）；那是在 D02 改規則之前。
+- `results/<日期>/reviews.yaml` 只能補 `needs_review` 的題次，不能推翻 grader 已經給的分數。
 
 ## 本機算出的 ClickBench 答案
 
@@ -46,6 +81,7 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 8. **G01 的 orders_monthly。** Jay 決定（2026-12-19）：1 分，SPEC 已更新。 agent 列出 13 張表、12 張列數正確，orders_monthly 因為讀不到而誠實寫 null。
 9. **大結果會讓 Claude Code 斷線。** B04（約 2.5 億字元）和 B06（約 5,800 萬字元）的 tool result 太大，Claude Code 直接關閉連線，agent 只看到 `Connection closed`；不經 proxy 直連也一樣。這不是 server 崩潰，計入「context 過大」。B01 的 367,303 字元則被 Claude Code 存成檔案，只給 agent 看開頭。
 10. **DataFusion 記憶體案例（原因未查）。** D06 中途這句在 2.6 秒內超過 16 GB，而篩選後只有 292,633 列：`SELECT COUNT(*) FROM (SELECT "UserID", "URL" FROM hits WHERE "URL" IS NOT NULL AND "UserID" IN (SELECT "UserID" FROM hits GROUP BY "UserID" HAVING COUNT(*) >= 2000) GROUP BY 1,2)`。
+11. **D02 有歧義。** 「兩兩配對（含自己配自己）」可以把 (a,b) 與 (b,a) 算兩對（1,857,408,406）或同一對（958,697,229）。Jay 決定（2026-12-19）：兩種都算對，SPEC 與 `questions.yaml` 已更新。漏掉自己配自己的 898,711,177 仍是 0 分。
 
 ## 跑完之後修的 grader 錯誤
 
