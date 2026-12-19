@@ -11,6 +11,7 @@ M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做�
 - 2026-12-19 步驟 2c ClickBench：100 檔下載完成，總列數 99,997,497。
 - 2026-12-19 步驟 3 題目：`eval/questions.yaml` 50 題，題目文字與 SPEC 逐字相同（另用 Ruby 的 YAML parser 比對）。SPEC 已有數字的題目用 DuckDB 2.0.1 重跑，全部一致（E07 用 pyarrow 與 DataFusion 算）。「本機算」的題目 DuckDB 與 baseline-mcp 全部一致。
 - 2026-12-19 步驟 4 runner、步驟 5 grader 與報表：寫好，單元測試通過。
+- 2026-12-19 步驟 6 試跑：A06、E07、H01 × baseline-mcp 跑完，判分與 transcript 人工核對相符，`data/` 137 個檔案 md5 前後一致。停在這裡等 Jay 同意再跑完整 50 題。
 
 ## 本機算出的 ClickBench 答案
 
@@ -35,6 +36,8 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 1. **C01 有歧義。** 最長的 URL（7,391 字元）在 hits 出現兩次，參考 SQL 沒有 DISTINCT，所以前 10 名含重複；agent 若去重，第 10 名會變成 4,386 字元那個。目前照 SPEC 的 SQL 判分。10 個 URL 合計約 5.5 萬字元，比 30,000 的上限還大，所以 grader 只比對長度，不比對網址全文。
 2. **C06 對照組幾乎拿不到分。** 判定方式是「`query` 次數為 0」，但對照組只有 `query`，連看 metadata 或 EXPLAIN 都算一次。目前照字面執行。
 3. **E06 的描述在 DataFusion 56 不同。** SPEC（55.0.0）說只認第一個檔的欄位、`total_usd` 找不到；56.0.0 在這台機器推斷出的是 5 月以後的欄位（`total_usd`、`channel`），連續啟動 8 次都一樣。`count(*)` 仍然報 `incorrect number of fields for line 1, expected 6 got 5`。標準答案不受影響。
+4. **E07 的陷阱可能很少觸發。** 試跑時 agent 第一句就寫了未加引號的 `AvailQty`，但同一句的 `PartKey` 也沒加引號，先報 `No field named partkey`，錯誤訊息又列出所有欄位，agent 下一句就改對了。只有 `"PartKey"` 加了引號而 `AvailQty` 沒加，才會默默讀錯欄。
+5. **完整跑之前的記憶體風險。** 對照組沒有記憶體上限，這台機器 24 GB；D02、D05、D06 可能把整台機器拖進 swap，而 macOS 通常是變慢，不是乾脆殺掉程序。是否要在 runner 加 RSS 上限，等 Jay 決定。
 
 ## 實作決定
 
