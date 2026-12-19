@@ -18,6 +18,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::Result;
 
 const RSS_INTERVAL: Duration = Duration::from_millis(200);
+/// The server is stopped above this, and counts as killed by the OS. macOS
+/// would rather swap until the whole machine is unusable.
+pub const MEMORY_LIMIT_MB: f64 = 16.0 * 1024.0;
 /// Messages up to this size are parsed to count characters exactly.
 const PARSE_LIMIT: usize = 16 << 20;
 
@@ -35,7 +38,13 @@ impl Log {
 pub async fn run(log: &Path, command: &[String]) -> Result<()> {
     let (program, args) = command.split_first().ok_or("proxy: no server command")?;
     let log = Log(
-        Arc::new(Mutex::new(std::fs::File::create(log)?)),
+        // Claude Code may restart a server that died: keep the earlier events.
+        Arc::new(Mutex::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)?,
+        )),
         Instant::now(),
     );
     let mut child = Command::new(program)
@@ -98,6 +107,7 @@ pub async fn run(log: &Path, command: &[String]) -> Result<()> {
     sampler.abort();
     log.write(json!({
         "event": "exit",
+        "pid": pid,
         "status": status.to_string(),
         "crashed": !closing.load(Ordering::SeqCst),
     }));
@@ -158,6 +168,14 @@ async fn sample_rss(pid: u32, log: Log) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
+        // RSS leaves out compressed and swapped pages, the footprint does not.
+        let footprint = footprint_mb(pid).unwrap_or(0.0);
+        if footprint > MEMORY_LIMIT_MB {
+            log.write(json!({"event": "memory_limit", "footprint_mb": footprint.round()}));
+            // SAFETY: plain syscall. The pid is our child, not yet waited for.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            return;
+        }
         let output = Command::new("ps")
             .args(["-o", "rss=", "-p", &pid.to_string()])
             .output()
@@ -174,4 +192,20 @@ async fn sample_rss(pid: u32, log: Log) {
             log.write(json!({"event": "rss_peak", "mb": mib.round()}));
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn footprint_mb(pid: u32) -> Option<f64> {
+    // SAFETY: the buffer is the struct that this flavor fills in.
+    let info = unsafe {
+        let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+        let buffer = (&raw mut info).cast();
+        (libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V2, buffer) == 0).then_some(info)
+    }?;
+    Some(info.ri_phys_footprint as f64 / (1 << 20) as f64)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn footprint_mb(_pid: u32) -> Option<f64> {
+    None
 }

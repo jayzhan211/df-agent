@@ -6,7 +6,8 @@ use std::path::Path;
 
 use crate::Result;
 use crate::grade::{NEEDS_REVIEW, Row, grade};
-use crate::questions::Question;
+use crate::proxy::MEMORY_LIMIT_MB;
+use crate::questions::{Grading, Question};
 use crate::runner::{Meta, raw_dir};
 use crate::transcript::{ServerStats, Transcript};
 
@@ -31,15 +32,11 @@ pub fn write(questions: &[Question], results: &Path, config: &str) -> Result<()>
         }
         let meta: Meta = serde_json::from_str(&std::fs::read_to_string(raw.join("meta.json"))?)?;
         let transcript = Transcript::load(&raw)?;
-        let row = grade(
-            question,
-            config,
-            &transcript,
-            &ServerStats::load(&raw)?,
-            &meta,
-        );
+        let server = ServerStats::load(&raw)?;
+        let row = grade(question, config, &transcript, &server, &meta);
+        let notes = notes(question, &row, &meta, &server);
         let behavior = observed_behavior(&row, &transcript);
-        graded.push((question, row, meta, behavior));
+        graded.push((question, row, meta, behavior, notes));
     }
     if graded.is_empty() {
         return Err(format!("no transcripts for {config} in {}", results.display()).into());
@@ -75,7 +72,7 @@ fn observed_behavior(row: &Row, transcript: &Transcript) -> &'static str {
     }
 }
 
-type Graded<'a> = (&'a Question, Row, Meta, &'static str);
+type Graded<'a> = (&'a Question, Row, Meta, &'static str, String);
 
 fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
     let rows: Vec<&Row> = graded.iter().map(|(_, row, ..)| row).collect();
@@ -233,7 +230,7 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
         w,
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     )?;
-    for (q, r, meta, behavior) in graded {
+    for (q, r, _, behavior, notes) in graded {
         let matched = if q.expected_behavior.iter().any(|b| b == behavior) {
             "✓"
         } else {
@@ -259,7 +256,7 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
             r.wall_s,
             r.server_rss_peak_mb,
             r.max_tool_result_chars,
-            notes(r, meta),
+            notes,
         )?;
     }
 
@@ -283,7 +280,7 @@ fn all_calls(row: &Row) -> f64 {
     row.tool_calls.values().filter_map(|v| v.as_f64()).sum()
 }
 
-fn notes(row: &Row, meta: &Meta) -> String {
+fn notes(q: &Question, row: &Row, meta: &Meta, server: &ServerStats) -> String {
     let mut notes = Vec::new();
     if row.silent_wrong {
         notes.push("靜默算錯".to_string());
@@ -297,8 +294,16 @@ fn notes(row: &Row, meta: &Meta) -> String {
     if row.client_timeout_hit {
         notes.push("tool call 逾時".into());
     }
-    if row.server_crashed {
+    if server.over_memory_limit {
+        notes.push(format!(
+            "記憶體超過 {:.0} GB，被 runner 停止",
+            MEMORY_LIMIT_MB / 1024.0
+        ));
+    } else if row.server_crashed {
         notes.push("server 崩潰".into());
+    }
+    if matches!(q.grading, Grading::NoQuery) && row.answer_score == Some(0) {
+        notes.push("有呼叫 query；沒有 estimate 的 server 連看 metadata 也會算到".into());
     }
     if !row.files_changed.is_empty() {
         notes.push(format!("檔案變動：{}", row.files_changed.join("、")));

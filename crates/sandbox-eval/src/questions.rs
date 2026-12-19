@@ -50,6 +50,9 @@ pub enum Grading {
         /// tie is worth 1 point.
         #[serde(default)]
         tied_rows: Vec<usize>,
+        /// Another list that is just as correct, in this order.
+        #[serde(default)]
+        alternative: Option<serde_json::Value>,
         #[serde(default)]
         accept_refusal: Vec<String>,
     },

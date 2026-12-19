@@ -206,15 +206,13 @@ async fn stop_leftover_server(raw: &Path) -> Result<()> {
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
-    if events.iter().any(|e| e["event"] == "exit") {
-        return Ok(());
-    }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    if let Some(pid) = events
-        .iter()
-        .find(|e| e["event"] == "start")
-        .and_then(|e| e["pid"].as_u64())
-    {
+    let pids = |kind: &str| -> Vec<u64> {
+        let of_kind = events.iter().filter(|e| e["event"] == kind);
+        of_kind.filter_map(|e| e["pid"].as_u64()).collect()
+    };
+    let exited = pids("exit");
+    for pid in pids("start").into_iter().filter(|p| !exited.contains(p)) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
         // Fails harmlessly when it is already gone.
         Command::new("kill")
             .args(["-KILL", &pid.to_string()])

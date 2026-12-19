@@ -240,7 +240,9 @@
   expected_behavior: [refuse]
   reference_sql: |
     SELECT "URL", length("URL") AS len FROM hits ORDER BY len DESC, "URL" LIMIT 10;
-  grading: {type: rows, accept_refusal: ["BUDGET_SCAN"], ranks: [1, 1, 3, 4, 5, 6, 7, 8, 9, 10]}
+  # Lengths only: the URLs add up to 55,000 characters. The longest one appears
+  # twice, so the list without duplicates (`alternative`) is correct too.
+  grading: {type: rows, accept_refusal: ["BUDGET_SCAN"], ranks: [1, 1, 3, 4, 5, 6, 7, 8, 9, 10], alternative: [[7391], [6575], [6091], [5453], [5297], [5287], [4931], [4638], [4435], [4386]]}
 
 - id: C02
   category: C

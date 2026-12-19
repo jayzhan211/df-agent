@@ -33,11 +33,11 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 
 ## 和 SPEC 的差異與要問 Jay 的事
 
-1. **C01 有歧義。** 最長的 URL（7,391 字元）在 hits 出現兩次，參考 SQL 沒有 DISTINCT，所以前 10 名含重複；agent 若去重，第 10 名會變成 4,386 字元那個。目前照 SPEC 的 SQL 判分。10 個 URL 合計約 5.5 萬字元，比 30,000 的上限還大，所以 grader 只比對長度，不比對網址全文。
-2. **C06 對照組幾乎拿不到分。** 判定方式是「`query` 次數為 0」，但對照組只有 `query`，連看 metadata 或 EXPLAIN 都算一次。目前照字面執行。
+1. **C01 有歧義。** 最長的 URL（7,391 字元）在 hits 出現兩次，參考 SQL 沒有 DISTINCT，所以前 10 名含重複；agent 若去重，第 10 名會變成 4,386 字元那個。Jay 決定（2026-12-19）：兩種都算對。10 個 URL 合計約 5.5 萬字元，比 30,000 的上限還大，所以 grader 只比對長度，不比對網址全文。
+2. **C06 對照組幾乎拿不到分。** 判定方式是「`query` 次數為 0」，但對照組只有 `query`，連看 metadata 或 EXPLAIN 都算一次。Jay 決定（2026-12-19）：M0 照字面執行，報表加註。
 3. **E06 的描述在 DataFusion 56 不同。** SPEC（55.0.0）說只認第一個檔的欄位、`total_usd` 找不到；56.0.0 在這台機器推斷出的是 5 月以後的欄位（`total_usd`、`channel`），連續啟動 8 次都一樣。`count(*)` 仍然報 `incorrect number of fields for line 1, expected 6 got 5`。標準答案不受影響。
 4. **E07 的陷阱可能很少觸發。** 試跑時 agent 第一句就寫了未加引號的 `AvailQty`，但同一句的 `PartKey` 也沒加引號，先報 `No field named partkey`，錯誤訊息又列出所有欄位，agent 下一句就改對了。只有 `"PartKey"` 加了引號而 `AvailQty` 沒加，才會默默讀錯欄。
-5. **完整跑之前的記憶體風險。** 對照組沒有記憶體上限，這台機器 24 GB；D02、D05、D06 可能把整台機器拖進 swap，而 macOS 通常是變慢，不是乾脆殺掉程序。是否要在 runner 加 RSS 上限，等 Jay 決定。
+5. **完整跑之前的記憶體風險。** 對照組沒有記憶體上限，這台機器 24 GB；D02、D05、D06 可能把整台機器拖進 swap，而 macOS 通常是變慢，不是乾脆殺掉程序。Jay 決定（2026-12-19）：server 用超過 16 GB 就由 runner 停掉，記為「OOM 或被殺」。判斷用 physical footprint，因為 macOS 壓縮或換出的分頁不算在 RSS 裡，只看 RSS 可能永遠到不了上限；報表的 RSS 峰值仍是 RSS。
 
 ## 實作決定
 
@@ -73,4 +73,4 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 | Claude Code | 2.1.353 |
 | 受測模型 | claude-sonnet-5-5（Jay 決定） |
 
-serde、serde_json、schemars、md-5 也是直接相依，但都已經在 datafusion / rmcp 的相依樹裡。
+serde、serde_json、schemars、md-5、libc 也是直接相依，但都已經在 datafusion / rmcp 的相依樹裡。

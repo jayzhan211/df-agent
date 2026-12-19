@@ -189,3 +189,14 @@ fn counts_retries() {
     );
     assert_eq!(retries_after_error(&calls(&[true, false, true])), Some(-1));
 }
+
+#[test]
+fn either_list_is_correct() {
+    let q = question(
+        json!([[9], [9], [7]]),
+        json!({"type": "rows", "ranks": [1, 1, 3], "alternative": [[9], [7], [5]]}),
+    );
+    assert_eq!(score(&q, json!([["u", 9], ["u", 9], ["v", 7]])), Some(2));
+    assert_eq!(score(&q, json!([["u", 9], ["v", 7], ["w", 5]])), Some(2));
+    assert_eq!(score(&q, json!([["u", 9], ["v", 7], ["w", 4]])), Some(0));
+}

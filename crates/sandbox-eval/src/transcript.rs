@@ -101,6 +101,8 @@ pub struct ServerStats {
     pub rss_peak_mb: f64,
     pub max_result_chars: u64,
     pub crashed: bool,
+    /// Stopped by the proxy for using too much memory. Also sets `crashed`.
+    pub over_memory_limit: bool,
 }
 
 impl ServerStats {
@@ -108,12 +110,16 @@ impl ServerStats {
         let mut stats = ServerStats::default();
         for event in read_events(&raw.join("proxy.jsonl"))? {
             match event["event"].as_str() {
-                Some("rss_peak") => stats.rss_peak_mb = event["mb"].as_f64().unwrap_or(0.0),
+                Some("rss_peak") => {
+                    let mb = event["mb"].as_f64().unwrap_or(0.0);
+                    stats.rss_peak_mb = stats.rss_peak_mb.max(mb);
+                }
                 Some("result") => {
                     let chars = event["chars"].as_u64().unwrap_or(0);
                     stats.max_result_chars = stats.max_result_chars.max(chars);
                 }
-                Some("exit") => stats.crashed = event["crashed"] == true,
+                Some("exit") => stats.crashed |= event["crashed"] == true,
+                Some("memory_limit") => stats.over_memory_limit = true,
                 _ => {}
             }
         }

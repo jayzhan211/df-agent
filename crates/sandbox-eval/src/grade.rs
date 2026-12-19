@@ -213,12 +213,21 @@ impl Evidence<'_> {
                 percent,
                 ranks,
                 tied_rows,
+                alternative,
                 accept_refusal,
             } => {
                 if self.refused_with(accept_refusal) {
                     return Some(2);
                 }
-                self.rows(q, *percent, ranks.as_deref(), tied_rows)
+                let score = self.rows(&q.expected, *percent, ranks.as_deref(), tied_rows);
+                let Some(other) = alternative.as_ref().filter(|_| score != Some(2)) else {
+                    return score;
+                };
+                let in_order: Vec<u32> = (0..other.as_array().unwrap().len() as u32).collect();
+                match self.rows(other, *percent, Some(&in_order), &[]) {
+                    Some(0) => score,
+                    other_score => other_score,
+                }
             }
             Grading::Strings {
                 first_is_partial,
@@ -317,9 +326,14 @@ impl Evidence<'_> {
             .any(|word| text.contains(word))
     }
 
-    fn rows(&self, q: &Question, percent: bool, ranks: Option<&[u32]>, tied: &[usize]) -> Score {
-        let expected: Vec<ExpectedRow> = q
-            .expected
+    fn rows(
+        &self,
+        expected: &Value,
+        percent: bool,
+        ranks: Option<&[u32]>,
+        tied: &[usize],
+    ) -> Score {
+        let expected: Vec<ExpectedRow> = expected
             .as_array()
             .unwrap()
             .iter()
