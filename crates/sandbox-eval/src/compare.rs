@@ -124,6 +124,9 @@ fn render(questions: &[Question], configs: &[Config]) -> Result<String> {
     line("needs_review（題次）", &|c| {
         c.count(|r| r.status == NEEDS_REVIEW).to_string()
     })?;
+    line("讀 transcript 後補評（題次）", &|c| {
+        c.count(|r| r.review.is_some()).to_string()
+    })?;
     line("tool result 超過 30,000 字元（題次）", &|c| {
         c.count(|r| r.max_tool_result_chars > 30_000).to_string()
     })?;

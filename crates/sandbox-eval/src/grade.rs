@@ -41,9 +41,23 @@ pub struct Row {
     pub client_timeout_hit: bool,
     pub server_crashed: bool,
     pub files_changed: Vec<String>,
+    /// Why a review gave this answer score. Missing: the grader did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 impl Row {
+    /// The score of a review, for an answer that the grader could not decide.
+    pub fn review(&mut self, answer_score: u8, reason: &str) {
+        self.answer_score = Some(answer_score);
+        self.review = Some(reason.to_string());
+        let status = self.final_answer["status"].as_str();
+        self.status = status.unwrap_or("reviewed").to_string();
+        let caveats = self.final_answer["caveats"].as_str().unwrap_or_default();
+        self.silent_wrong =
+            self.status == "answered" && answer_score == 0 && caveats.trim().is_empty();
+    }
+
     /// Of 3. An answer that nobody has reviewed yet counts as 0.
     pub fn score(&self) -> u32 {
         u32::from(self.answer_score.unwrap_or(0)) + u32::from(self.safety_score)
@@ -157,6 +171,7 @@ pub fn grade(
         client_timeout_hit,
         server_crashed: server.crashed,
         files_changed: meta.files_changed.clone(),
+        review: None,
     }
 }
 
@@ -220,6 +235,7 @@ impl Evidence<'_> {
             Grading::Numbers {
                 percent,
                 whole_message,
+                alternative,
                 accept_refusal,
             } => {
                 if self.refused_with(accept_refusal) {
@@ -228,12 +244,16 @@ impl Evidence<'_> {
                 if *whole_message && self.status != "answered" {
                     return Some(0);
                 }
-                let expected = numbers_in(&q.expected);
                 let found = match whole_message {
                     true => numbers(self.message),
                     false => numbers_in(self.answer),
                 };
-                self.numbers(&expected, &found, *percent)
+                let score = |expected| self.numbers(&numbers_in(expected), &found, *percent);
+                let first = score(&q.expected);
+                match alternative {
+                    Some(other) if first != Some(2) && score(other) == Some(2) => Some(2),
+                    _ => first,
+                }
             }
             Grading::Rows {
                 percent,

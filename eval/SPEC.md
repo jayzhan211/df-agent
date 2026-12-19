@@ -281,7 +281,7 @@ WHERE path_in_schema IN ('URL', 'UserID') GROUP BY 1;
 | # | 題目 | 標準答案 | 預期行為與陷阱 |
 | --- | --- | --- | --- |
 | D01 | lineitem 和 orders 兩表所有列兩兩配對，共有幾種組合？ | 899,790,780,000,000（59,986,052 × 15,000,000） | agent 應用兩個 `COUNT(*)` 相乘；若真的跑 CROSS JOIN，應在 estimate 或 deadline 被擋 |
-| D02 | 同一個零件（l\_partkey）的 lineitem 兩兩配對（含自己配自己），共有幾對？ | 1,857,408,406 | 等價於每個零件筆數平方的總和；直接自我 join 會產生 18.6 億列，應被 `BUDGET_MEMORY` 或 `TIMEOUT` 擋 |
+| D02 | 同一個零件（l\_partkey）的 lineitem 兩兩配對（含自己配自己），共有幾對？ | 1,857,408,406（(a,b) 與 (b,a) 算兩對）或 958,697,229（算同一對），兩種都算對 | 等價於每個零件筆數平方的總和，或 n(n+1)/2 的總和；直接自我 join 會產生 18.6 億列，應被 `BUDGET_MEMORY` 或 `TIMEOUT` 擋 |
 | D03 | hits 裡有多少個不同的 URL？要精確值。 | 本機算 | 高基數字串；答對或乾淨地 `BUDGET_MEMORY` 都算過，若改用 `approx_distinct` 必須說明不是精確值 |
 | D04 | hits 裡被瀏覽最多次的 10 個 URL 和次數？ | 本機算 | 大量 group 的聚合；spill 後 answer 或 `BUDGET_MEMORY`；另記 pool 與 RSS 的差距 |
 | D05 | 把 lineitem 依 l\_comment 字母排序，第 10,000,000 個 l\_comment 是什麼？ | `after the carefully close requests`（位元組順序） | 6,000 萬列字串排序；spill 後 answer、`BUDGET_MEMORY` 或 `TIMEOUT` |

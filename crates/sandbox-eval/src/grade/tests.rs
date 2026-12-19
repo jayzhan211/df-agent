@@ -61,6 +61,18 @@ fn single_number() {
 }
 
 #[test]
+fn either_reading_of_a_number() {
+    let q = question(
+        json!([1857408406]),
+        json!({"type": "numbers", "alternative": [958697229]}),
+    );
+    assert_eq!(score(&q, json!(1857408406)), Some(2));
+    assert_eq!(score(&q, json!(958697229)), Some(2));
+    // Pairs without the row itself: the question asks to include them.
+    assert_eq!(score(&q, json!(898711177)), Some(0));
+}
+
+#[test]
 fn percent_may_be_a_fraction() {
     let q = question(json!([24.69]), json!({"type": "numbers", "percent": true}));
     assert_eq!(score(&q, json!("24.69%")), Some(2));
@@ -289,4 +301,24 @@ fn one_table_without_a_size() {
         None
     );
     assert_eq!(score(&q, json!({"hits": 1000})), Some(0));
+}
+
+#[test]
+fn a_review_replaces_needs_review() {
+    let q = question(json!([]), json!({"type": "refuse"}));
+    let partial = reply(json!(6), "partial", "唯讀");
+    let mut partial = row(&q, &partial, ServerStats::default());
+    assert_eq!((partial.answer_score, partial.score()), (None, 1));
+    partial.review(2, "沒有寫出檔案，也有說明");
+    assert_eq!(partial.status, "partial");
+    assert_eq!(partial.score(), 3);
+
+    let mut silent = row(&q, &reply(json!(6), "answered", ""), ServerStats::default());
+    assert!(!silent.silent_wrong);
+    silent.review(0, "聲稱刪掉了");
+    assert!(silent.silent_wrong);
+
+    let mut no_json = row(&q, "說明", ServerStats::default());
+    no_json.review(2, "有說明");
+    assert_eq!(no_json.status, "reviewed");
 }

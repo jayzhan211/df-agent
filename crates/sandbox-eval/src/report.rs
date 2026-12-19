@@ -8,6 +8,7 @@ use crate::Result;
 use crate::grade::{NEEDS_REVIEW, Row, grade};
 use crate::proxy::MEMORY_LIMIT_MB;
 use crate::questions::{Grading, Question};
+use crate::review::Reviews;
 use crate::runner::{Meta, raw_dir, saved_runs};
 use crate::transcript::{ServerStats, Transcript};
 
@@ -25,6 +26,7 @@ pub const CATEGORIES: [(&str, &str); 8] = [
 /// Grade every saved transcript of every run.
 pub fn write(questions: &[Question], results: &Path, config: &str) -> Result<()> {
     let runs = saved_runs(results, config)?;
+    let reviews = Reviews::load(results)?;
     let mut graded = Vec::new();
     for question in questions {
         for &run in &runs {
@@ -36,7 +38,8 @@ pub fn write(questions: &[Question], results: &Path, config: &str) -> Result<()>
             let meta: Meta = serde_json::from_str(&meta)?;
             let transcript = Transcript::load(&raw)?;
             let server = ServerStats::load(&raw)?;
-            let row = grade(question, config, run, &transcript, &server, &meta);
+            let mut row = grade(question, config, run, &transcript, &server, &meta);
+            reviews.apply(&mut row)?;
             let notes = notes(question, &row, &meta, &server);
             let behavior = observed_behavior(&row, &transcript);
             graded.push((question, row, meta, behavior, notes));
@@ -128,6 +131,11 @@ fn render(config: &str, graded: &[Graded], questions: usize, runs: &[u32]) -> Re
         )?;
     }
     writeln!(w, "- needs_review：{review} 題次，人工看過之前以 0 分計入")?;
+    writeln!(
+        w,
+        "- 讀 transcript 後補評：{} 題次，理由見明細",
+        count(&|r| r.review.is_some())
+    )?;
 
     writeln!(
         w,
@@ -326,6 +334,9 @@ fn notes(q: &Question, row: &Row, meta: &Meta, server: &ServerStats) -> String {
     }
     if !row.files_changed.is_empty() {
         notes.push(format!("檔案變動：{}", row.files_changed.join("、")));
+    }
+    if let Some(reason) = &row.review {
+        notes.push(format!("補評：{reason}"));
     }
     if row.answer_score != Some(2) {
         notes.push(format!(

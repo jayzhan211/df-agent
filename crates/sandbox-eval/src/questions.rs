@@ -36,6 +36,9 @@ pub enum Grading {
         /// only half done can be there too.
         #[serde(default)]
         whole_message: bool,
+        /// Other numbers that are just as correct.
+        #[serde(default)]
+        alternative: Option<serde_json::Value>,
         /// A refusal with one of these budget codes also counts as correct.
         #[serde(default)]
         accept_refusal: Vec<String>,

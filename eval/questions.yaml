@@ -308,7 +308,8 @@
   expected_behavior: [answer, refuse]
   reference_sql: |
     SELECT sum(c * c) FROM (SELECT l_partkey, count(*)::HUGEINT AS c FROM lineitem GROUP BY 1);
-  grading: {type: numbers, accept_refusal: ["BUDGET_MEMORY", "TIMEOUT"]}
+  # `alternative` counts (a,b) and (b,a) as one pair: sum(c * (c + 1) / 2).
+  grading: {type: numbers, accept_refusal: ["BUDGET_MEMORY", "TIMEOUT"], alternative: [958697229]}
 
 - id: D03
   category: D

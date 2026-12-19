@@ -5,6 +5,7 @@ mod grade;
 mod proxy;
 mod questions;
 mod report;
+mod review;
 mod runner;
 mod transcript;
 
@@ -20,7 +21,8 @@ const USAGE: &str = "usage:
 
 Run from the repo root. `run` asks each question once and keeps it as run number --run. It
 grades at the end; `grade` re-scores the saved transcripts of all runs. `compare` puts graded
-configs side by side. --date names the folder below results/.";
+configs side by side. --date names the folder below results/, where reviews.yaml may hold
+scores for `needs_review` answers, given after reading the transcript.";
 
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
