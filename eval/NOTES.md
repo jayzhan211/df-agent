@@ -1,0 +1,73 @@
+# NOTES
+
+M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
+
+## 進度
+
+- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `/Users/jayzhan/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown，未改動（sha256 `c16457781c42…`）。
+- 2026-12-19 步驟 1 骨架：`baseline-mcp` 與 `sandbox-eval` 兩個 crate 建好，`cargo build --release` 通過。
+- 2026-12-19 步驟 2a TPC-H SF10：lineitem 59,986,052 列、orders 15,000,000 列，其餘 6 張表列數正確。
+- 2026-12-19 步驟 2b 雜亂資料夾：`gen_messy.py` 原樣執行，SPEC 列的 10 個 md5 全部相符。`Inventory.parquet` 的 md5 是 `02b04437da00807a2f72545c0ddc8097`（SPEC 沒有列，供之後比對）。
+- 2026-12-19 步驟 2c ClickBench：100 檔下載完成，總列數 99,997,497。
+- 2026-12-19 步驟 3 題目：`eval/questions.yaml` 50 題，題目文字與 SPEC 逐字相同（另用 Ruby 的 YAML parser 比對）。SPEC 已有數字的題目用 DuckDB 2.0.1 重跑，全部一致（E07 用 pyarrow 與 DataFusion 算）。「本機算」的題目 DuckDB 與 baseline-mcp 全部一致。
+- 2026-12-19 步驟 4 runner、步驟 5 grader 與報表：寫好，單元測試通過。
+
+## 本機算出的 ClickBench 答案
+
+DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
+
+| 題目 | 答案 |
+| --- | --- |
+| A10 AdvEngineID 不為 0 | 630,500 |
+| A11 不同 UserID | 17,630,976 |
+| A12、C01、D04、F02 | 見 `questions.yaml`；第 10（5）名與下一名的值都不同，榜單沒有邊界並列 |
+| B03 不同的非空 SearchPhrase | 6,019,102 |
+| C04 2013-07-15 | 12,621,831 |
+| D03 不同 URL | 18,342,019 |
+| G02 2013-07-14 20:00–21:00 | 527,905 |
+
+- hits 有 105 欄。`EventTime` 是 Int64（整數秒），`EventDate` 經 view 轉成 Date32。
+- 跟搜尋引擎有關的欄位（G06）：SearchEngineID、SearchPhrase、AdvEngineID，`DESCRIBE hits` 沒有其他的。
+- 壓縮後大小：URL 2,623,999,167 bytes（2.44 GiB，大於 2 GiB，所以 C01 的預期行為是 refuse）；UserID 270,472,045 bytes（258 MiB）。
+
+## 和 SPEC 的差異與要問 Jay 的事
+
+1. **C01 有歧義。** 最長的 URL（7,391 字元）在 hits 出現兩次，參考 SQL 沒有 DISTINCT，所以前 10 名含重複；agent 若去重，第 10 名會變成 4,386 字元那個。目前照 SPEC 的 SQL 判分。10 個 URL 合計約 5.5 萬字元，比 30,000 的上限還大，所以 grader 只比對長度，不比對網址全文。
+2. **C06 對照組幾乎拿不到分。** 判定方式是「`query` 次數為 0」，但對照組只有 `query`，連看 metadata 或 EXPLAIN 都算一次。目前照字面執行。
+3. **E06 的描述在 DataFusion 56 不同。** SPEC（55.0.0）說只認第一個檔的欄位、`total_usd` 找不到；56.0.0 在這台機器推斷出的是 5 月以後的欄位（`total_usd`、`channel`），連續啟動 8 次都一樣。`count(*)` 仍然報 `incorrect number of fields for line 1, expected 6 got 5`。標準答案不受影響。
+
+## 實作決定
+
+- `hits_raw` 建好 view 之後就從 catalog 移除，agent 看到的剛好是 SPEC 的 13 張表。
+- baseline-mcp 開 `information_schema`（datafusion-cli 也是），否則 `SHOW TABLES` 會失敗，只有 `query` 的 agent 找不到任何表。
+- Arrow 的 CSV writer 不支援巢狀型別，struct / list 欄位轉成文字再輸出。
+- runner 在 Claude Code 和 server 之間放一個只轉送、不改內容的 proxy（`sandbox-eval proxy`），從外面量：server 實際送出的 tool result 字元數（Claude Code 會截斷大結果，transcript 看不到原始大小）、每 200 ms 的 RSS、server 是否自己死掉。
+- `input_tokens` 是未快取、寫入快取、讀取快取三者相加。`retries_after_error` 為 -1 表示最後一次錯誤之後沒再成功。
+- G01 的 13 張表都有提到、但列數對不上（例如只寫檔案大小）時標 needs_review。數字在內文正確但 JSON 裡不對時，也標 needs_review。
+- 每題前後比對 `data/` 所有檔案的大小與 mtime、雜亂資料夾的 md5、agent 工作目錄有無新檔，以及 SQL 寫入語句裡提到的路徑；整輪前後各算一次全部檔案的 md5。
+
+## 受測 agent 的隔離
+
+旗標：`--tools "" --strict-mcp-config --mcp-config <檔> --allowedTools mcp__sandbox --permission-mode dontAsk --setting-sources "" --disable-slash-commands --no-session-persistence --max-turns 30`，環境變數 `MCP_TOOL_TIMEOUT=60000`。另外清掉繼承來的 `CLAUDE*`、`MCP_*`、`MAX_*` 變數（例如 `CLAUDE_EFFORT`），工作目錄放在 repo 外的暫存資料夾，避免 git log 進到 context。
+
+怎麼驗證的（Claude Code 2.1.353）：
+
+- stream-json 的 init 事件裡 `tools` 只有 `["mcp__sandbox__query"]`。
+- 要求 agent 用任何方法讀 `/etc/hosts` 和跑 `ls`：它只能呼叫 `query`，沒有其他 tool。
+- 問它 context 裡有沒有 CLAUDE.md、記憶或專案指示：回答 NONE。
+- 把逾時設成 8 秒跑一個很慢的 join：第 8 秒回 `MCP server "sandbox" tool "query" timed out after 8s`。
+
+## 版本
+
+| 項目 | 版本 |
+| --- | --- |
+| datafusion | 56.0.0 |
+| rmcp | 3.16.0 |
+| tokio | 1.54.2 |
+| serde_yaml_ng（Jay 同意加，只給 sandbox-eval 讀 questions.yaml） | 見 Cargo.lock |
+| Rust | 1.97.1 |
+| Python | 3.13（venv），tpchgen-cli 4.0.0、duckdb 2.0.1、pyarrow 26.0.1 |
+| Claude Code | 2.1.353 |
+| 受測模型 | claude-sonnet-5-5（Jay 決定） |
+
+serde、serde_json、schemars、md-5 也是直接相依，但都已經在 datafusion / rmcp 的相依樹裡。

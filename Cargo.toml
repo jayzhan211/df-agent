@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/baseline-mcp", "crates/sandbox-eval"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+datafusion = "56.0.0"
+rmcp = { version = "3.16.0", features = ["transport-io"] }
+tokio = { version = "1.54.2", features = ["full"] }
+# Already in the dependency tree of datafusion / rmcp.
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

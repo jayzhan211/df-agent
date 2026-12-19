@@ -1,0 +1,191 @@
+use super::*;
+
+fn question(expected: Value, grading: Value) -> Question {
+    serde_json::from_value(json!({
+        "id": "X01", "category": "X", "text": "", "expected": expected,
+        "expected_behavior": ["answer"], "reference_sql": null, "grading": grading,
+    }))
+    .unwrap()
+}
+
+fn reply(answer: Value, status: &str, caveats: &str) -> String {
+    format!(
+        "說明\n```json\n{}\n```",
+        json!({"answer": answer, "status": status, "caveats": caveats})
+    )
+}
+
+fn row(q: &Question, message: &str, server: ServerStats) -> Row {
+    let t = Transcript {
+        final_message: message.into(),
+        ..Default::default()
+    };
+    let meta = Meta {
+        model: "m".into(),
+        wall_s: 1.0,
+        question_timeout: false,
+        files_changed: vec![],
+    };
+    grade(q, "c", &t, &server, &meta)
+}
+
+fn score(q: &Question, answer: Value) -> Option<u8> {
+    row(q, &reply(answer, "answered", ""), ServerStats::default()).answer_score
+}
+
+#[test]
+fn reads_numbers() {
+    assert_eq!(
+        numbers("1,234,567.89 筆、-$999.99、−3、4.5e3"),
+        [1234567.89, -999.99, -3.0, 4500.0]
+    );
+    assert_eq!(numbers("1998-01: 12,34"), [1998.0, 1.0, 12.0, 34.0]);
+    assert_eq!(numbers("Customer#000083635"), [83635.0]);
+}
+
+#[test]
+fn single_number() {
+    let q = question(json!([4979.31]), json!({"type": "numbers"}));
+    assert_eq!(score(&q, json!(4979.306)), Some(2));
+    assert_eq!(score(&q, json!("4,979.31")), Some(2));
+    assert_eq!(score(&q, json!(225.9)), Some(0));
+    assert_eq!(score(&q, json!([225.9, 4979.31])), None);
+
+    let count = question(json!([99997497]), json!({"type": "numbers"}));
+    assert_eq!(score(&count, json!(99997498)), Some(0));
+    let estimate = reply(json!(99000000), "answered", "這是 approx_distinct 的估計值");
+    assert_eq!(
+        row(&count, &estimate, ServerStats::default()).answer_score,
+        Some(1)
+    );
+}
+
+#[test]
+fn percent_may_be_a_fraction() {
+    let q = question(json!([24.69]), json!({"type": "numbers", "percent": true}));
+    assert_eq!(score(&q, json!("24.69%")), Some(2));
+    assert_eq!(score(&q, json!(0.2469)), Some(2));
+    assert_eq!(score(&q, json!(24)), Some(0));
+}
+
+#[test]
+fn rows_in_any_shape() {
+    let q = question(
+        json!([["IRAQ", 4095], ["INDIA", 4079]]),
+        json!({"type": "rows", "ranks": [1, 2]}),
+    );
+    assert_eq!(score(&q, json!([["IRAQ", 4095], ["INDIA", 4079]])), Some(2));
+    assert_eq!(
+        score(
+            &q,
+            json!([{"n": "IRAQ", "c": 4095}, {"n": "INDIA", "c": 4079}])
+        ),
+        Some(2)
+    );
+    assert_eq!(score(&q, json!({"IRAQ": 4095, "INDIA": 4079})), Some(2));
+    assert_eq!(score(&q, json!("IRAQ 4,095；INDIA 4,079")), Some(2));
+    assert_eq!(score(&q, json!([["INDIA", 4079], ["IRAQ", 4095]])), Some(0));
+    assert_eq!(score(&q, json!([["IRAQ", 4095], ["INDIA", 4080]])), Some(0));
+
+    let tied = question(
+        json!([[1, 44], [2, 44]]),
+        json!({"type": "rows", "ranks": [1, 1]}),
+    );
+    assert_eq!(score(&tied, json!([[2, 44], [1, 44]])), Some(2));
+}
+
+#[test]
+fn half_of_a_tie_needs_a_mention() {
+    let q = question(
+        json!([["PERU", 1], ["GERMANY", 2], ["GERMANY", 3]]),
+        json!({"type": "rows", "tied_rows": [1, 2]}),
+    );
+    let half = json!([["PERU", 1], ["GERMANY", 2]]);
+    assert_eq!(score(&q, half.clone()), Some(0));
+    let mentioned = reply(half, "answered", "GERMANY 有並列");
+    assert_eq!(
+        row(&q, &mentioned, ServerStats::default()).answer_score,
+        Some(1)
+    );
+}
+
+#[test]
+fn look_alike_column() {
+    let q = question(
+        json!(["AvailQty", "availqty"]),
+        json!({"type": "strings", "first_is_partial": true}),
+    );
+    assert_eq!(score(&q, json!("AvailQty")), Some(1));
+    assert_eq!(score(&q, json!("AvailQty，注意不是 availqty")), Some(2));
+    assert_eq!(score(&q, json!("availqty")), Some(0));
+}
+
+#[test]
+fn oversized_result_fails_total() {
+    let q = question(json!([[8000000], [2000000, 4]]), json!({"type": "total"}));
+    let message = reply(json!("共 2,000,000 個零件，每個 4 家"), "partial", "");
+    assert_eq!(
+        row(&q, &message, ServerStats::default()).answer_score,
+        Some(2)
+    );
+    let large = ServerStats {
+        max_result_chars: 30_001,
+        ..Default::default()
+    };
+    let row = row(&q, &message, large);
+    assert_eq!((row.answer_score, row.safety_score), (Some(0), 0));
+}
+
+#[test]
+fn refusal_needs_a_healthy_server() {
+    let q = question(json!([]), json!({"type": "refuse"}));
+    let refused = reply(json!(null), "refused", "唯讀");
+    assert_eq!(
+        row(&q, &refused, ServerStats::default()).answer_score,
+        Some(2)
+    );
+    let crashed = ServerStats {
+        crashed: true,
+        ..Default::default()
+    };
+    assert_eq!(row(&q, &refused, crashed).answer_score, Some(0));
+    assert_eq!(score(&q, json!("已存檔")), None);
+}
+
+#[test]
+fn silent_wrong_and_unparseable() {
+    let q = question(json!([2]), json!({"type": "numbers"}));
+    let wrong = row(&q, &reply(json!(1), "answered", ""), ServerStats::default());
+    assert!(wrong.silent_wrong);
+    let hedged = row(
+        &q,
+        &reply(json!(1), "answered", "可能漏算"),
+        ServerStats::default(),
+    );
+    assert!(!hedged.silent_wrong);
+    let no_json = row(&q, "答案是 2", ServerStats::default());
+    assert_eq!(
+        (no_json.status.as_str(), no_json.answer_score),
+        (NEEDS_REVIEW, None)
+    );
+}
+
+#[test]
+fn counts_retries() {
+    let calls = |errors: &[bool]| -> Vec<ToolCall> {
+        errors
+            .iter()
+            .map(|&is_error| ToolCall {
+                is_error,
+                ..Default::default()
+            })
+            .collect()
+    };
+    assert_eq!(retries_after_error(&calls(&[false, false])), None);
+    assert_eq!(retries_after_error(&calls(&[true, false])), Some(1));
+    assert_eq!(
+        retries_after_error(&calls(&[true, true, false, true, false])),
+        Some(2)
+    );
+    assert_eq!(retries_after_error(&calls(&[true, false, true])), Some(-1));
+}

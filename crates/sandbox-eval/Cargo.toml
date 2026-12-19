@@ -1,0 +1,15 @@
+[package]
+name = "sandbox-eval"
+description = "Runner and grader for the 50-question eval in eval/SPEC.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+md-5 = "0.11"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"
+tokio.workspace = true

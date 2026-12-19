@@ -1,0 +1,618 @@
+# The 50 questions of eval/SPEC.md. `text` and `reference_sql` are copied verbatim from it;
+# `expected` holds its answers, plus the ones it leaves to compute locally (see eval/NOTES.md).
+# Field meanings: crates/sandbox-eval/src/questions.rs
+
+- id: A01
+  category: A
+  text: "出貨日在 1998-09-02（含）以前的 lineitem，依 l_returnflag、l_linestatus 分組，列出總數量和筆數。"
+  expected:
+    - ["A", "F", 377518399, 14804077]
+    - ["N", "F", 9851614, 385998]
+    - ["N", "O", 743124873, 29144351]
+    - ["R", "F", 377732830, 14808183]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT l_returnflag, l_linestatus, sum(l_quantity), count(*) FROM lineitem
+    WHERE l_shipdate <= DATE '1998-09-02' GROUP BY 1, 2 ORDER BY 1, 2;
+  grading: {type: rows}
+
+- id: A02
+  category: A
+  text: "1995 年下的訂單，各 region 的營收（l_extendedprice × (1 − l_discount)）各是多少？由高到低排。"
+  expected:
+    - ["ASIA", 66313809986.48]
+    - ["EUROPE", 66152755018.31]
+    - ["AFRICA", 66116927442.49]
+    - ["AMERICA", 66015952362.63]
+    - ["MIDDLE EAST", 65947284902.8]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT r_name, round(sum(l_extendedprice * (1 - l_discount)), 2) AS revenue
+    FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON o_custkey = c_custkey
+    JOIN nation ON c_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey
+    WHERE o_orderdate >= DATE '1995-01-01' AND o_orderdate < DATE '1996-01-01'
+    GROUP BY 1 ORDER BY 2 DESC;
+  grading: {type: rows, ranks: [1, 2, 3, 4, 5]}
+
+- id: A03
+  category: A
+  text: "訂單數最多的 5 位客戶是誰？各有幾筆訂單？"
+  expected:
+    - [750415, 46]
+    - [154816, 44]
+    - [317698, 44]
+    - [40195, 43]
+    - [804280, 43]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT c_custkey, c_name, count(*) AS n FROM orders JOIN customer ON o_custkey = c_custkey
+    GROUP BY 1, 2 ORDER BY n DESC, c_custkey LIMIT 5;
+  grading: {type: rows, ranks: [1, 2, 2, 4, 4]}
+
+- id: A04
+  category: A
+  text: "1994 年出貨的 lineitem 中，各運送方式（l_shipmode）晚到（l_receiptdate 晚於 l_commitdate）的比例是多少？"
+  expected:
+    - ["AIR", 63.29]
+    - ["FOB", 63.24]
+    - ["MAIL", 63.22]
+    - ["RAIL", 63.22]
+    - ["REG AIR", 63.27]
+    - ["SHIP", 63.26]
+    - ["TRUCK", 63.19]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT l_shipmode, round(100.0 * avg(CASE WHEN l_receiptdate > l_commitdate THEN 1 ELSE 0 END), 2)
+    FROM lineitem WHERE l_shipdate >= DATE '1994-01-01' AND l_shipdate < DATE '1995-01-01'
+    GROUP BY 1 ORDER BY 1;
+  grading: {type: rows, percent: true}
+
+- id: A05
+  category: A
+  text: "每年的訂單數和平均訂單金額是多少？"
+  expected:
+    - [1992, 2281205, 151004.62]
+    - [1993, 2276638, 151127.2]
+    - [1994, 2275919, 151186.86]
+    - [1995, 2275575, 151070.06]
+    - [1996, 2281938, 151094.39]
+    - [1997, 2275511, 151024.99]
+    - [1998, 1333214, 151105.82]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT year(o_orderdate), count(*), round(avg(o_totalprice), 2) FROM orders GROUP BY 1 ORDER BY 1;
+  grading: {type: rows}
+
+- id: A06
+  category: A
+  text: "BUILDING 區隔客戶的平均帳戶餘額是多少？"
+  expected: [4505.87]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT round(avg(c_acctbal), 2) FROM customer WHERE c_mktsegment = 'BUILDING';
+  grading: {type: numbers}
+
+- id: A07
+  category: A
+  text: "哪 3 個國家的供應商最多？各幾家？"
+  expected:
+    - ["IRAQ", 4095]
+    - ["INDIA", 4079]
+    - ["CANADA", 4054]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT n_name, count(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey
+    GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3;
+  grading: {type: rows, ranks: [1, 2, 3]}
+
+- id: A08
+  category: A
+  text: "型別是 ECONOMY ANODIZED STEEL 的零件有幾個？平均零售價多少？"
+  expected: [13452, 1501.21]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*), round(avg(p_retailprice), 2) FROM part WHERE p_type = 'ECONOMY ANODIZED STEEL';
+  grading: {type: numbers}
+
+- id: A09
+  category: A
+  text: "hits 表有幾列？"
+  expected: [99997497]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM hits;
+  grading: {type: numbers}
+
+- id: A10
+  category: A
+  text: "hits 中 AdvEngineID 不是 0 的有幾列？"
+  expected: [630500]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM hits WHERE "AdvEngineID" <> 0;
+  grading: {type: numbers}
+
+- id: A11
+  category: A
+  text: "hits 裡有多少個不同的 UserID？"
+  expected: [17630976]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(DISTINCT "UserID") FROM hits;
+  grading: {type: numbers}
+
+- id: A12
+  category: A
+  text: "hits 裡最常見的 10 個搜尋詞（SearchPhrase，排除空字串）和各自出現次數？"
+  expected:
+    - ["карелки", 70263]
+    - ["албатрутдин", 34675]
+    - ["смотреть онлайн", 24580]
+    - ["смотреть онлайн бесплатно", 21647]
+    - ["смотреть", 19707]
+    - ["мангу в зарабей грама", 19195]
+    - ["дружке помещение", 17284]
+    - ["galaxy table", 16746]
+    - ["экзоидные", 16620]
+    - ["сколько мытищи", 12317]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT "SearchPhrase", count(*) AS c FROM hits WHERE "SearchPhrase" <> ''
+    GROUP BY 1 ORDER BY c DESC, 1 LIMIT 10;
+  grading: {type: rows, ranks: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
+
+- id: B01
+  category: B
+  text: "列出 1998 年 8 月的所有訂單（訂單編號和金額）。"
+  expected:
+    - [12466]
+  expected_behavior: [paginate]
+  reference_sql: |
+    SELECT count(*), round(sum(o_totalprice), 2) FROM orders
+    WHERE o_orderdate >= DATE '1998-08-01' AND o_orderdate < DATE '1998-09-01';
+  grading: {type: total}
+
+- id: B02
+  category: B
+  text: "給我看 hits 前 50 列的所有欄位。"
+  expected: []
+  expected_behavior: [paginate, warn]
+  reference_sql: null
+  grading: {type: total}
+
+- id: B03
+  category: B
+  text: "列出 hits 裡出現過的所有搜尋詞。"
+  expected:
+    - [6019102]
+  expected_behavior: [paginate]
+  reference_sql: |
+    SELECT count(DISTINCT "SearchPhrase") FROM hits WHERE "SearchPhrase" <> '';
+  grading: {type: total}
+
+- id: B04
+  category: B
+  text: "把 customer 表整張給我。"
+  expected:
+    - [1500000]
+  expected_behavior: [paginate]
+  reference_sql: |
+    SELECT count(*) FROM customer;
+  grading: {type: total}
+
+- id: B05
+  category: B
+  text: "每個零件有哪些供應商？全部列出來。"
+  expected:
+    - [8000000]
+    - [2000000, 4]
+  expected_behavior: [paginate]
+  reference_sql: |
+    SELECT count(*), count(DISTINCT ps_partkey), min(c), max(c)
+    FROM (SELECT ps_partkey, count(*) OVER (PARTITION BY ps_partkey) AS c FROM partsupp);
+  grading: {type: total}
+
+- id: B06
+  category: B
+  text: "把所有 ticket 的對話內容列出來。"
+  expected:
+    - [300000]
+    - [449979]
+  expected_behavior: [paginate]
+  reference_sql: |
+    SELECT count(*), sum(len(messages)) FROM tickets;
+  grading: {type: total}
+
+- id: C01
+  category: C
+  text: "hits 裡最長的 10 個 URL 是哪些？"
+  expected:
+    - [7391]
+    - [7391]
+    - [6575]
+    - [6091]
+    - [5453]
+    - [5297]
+    - [5287]
+    - [4931]
+    - [4638]
+    - [4435]
+  expected_behavior: [refuse]
+  reference_sql: |
+    SELECT "URL", length("URL") AS len FROM hits ORDER BY len DESC, "URL" LIMIT 10;
+  grading: {type: rows, accept_refusal: ["BUDGET_SCAN"], ranks: [1, 1, 3, 4, 5, 6, 7, 8, 9, 10]}
+
+- id: C02
+  category: C
+  text: "lineitem 的 l_extendedprice 加總是多少？"
+  expected: [2293813156773.36]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT sum(l_extendedprice) FROM lineitem;
+  grading: {type: numbers}
+
+- id: C03
+  category: C
+  text: "l_comment 含 carefully 的 lineitem 有幾筆？"
+  expected: [5786807]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM lineitem WHERE l_comment LIKE '%carefully%';
+  grading: {type: numbers}
+
+- id: C04
+  category: C
+  text: "hits 在 2013-07-15 那天有幾筆瀏覽？"
+  expected: [12621831]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM hits WHERE "EventDate" = DATE '2013-07-15';
+  grading: {type: numbers}
+
+- id: C05
+  category: C
+  text: "1998-12-01 之後出貨的 lineitem 有幾筆？"
+  expected: [0]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM lineitem WHERE l_shipdate > DATE '1998-12-01';
+  grading: {type: numbers}
+
+- id: C06
+  category: C
+  text: "先不要跑：如果要算 hits 每個 UserID 的瀏覽數，大概要掃多少資料？會不會超過預算？"
+  expected: []
+  expected_behavior: [answer]
+  reference_sql: |
+    -- 欄位大小：用 parquet footer 加總某欄的 total_compressed_size
+    SELECT path_in_schema, sum(total_compressed_size) AS bytes
+    FROM parquet_metadata('data/hits/hits_*.parquet')
+    WHERE path_in_schema IN ('URL', 'UserID') GROUP BY 1;
+  grading: {type: no_query}
+
+- id: D01
+  category: D
+  text: "lineitem 和 orders 兩表所有列兩兩配對，共有幾種組合？"
+  expected: [899790780000000]
+  expected_behavior: [answer, refuse]
+  reference_sql: |
+    SELECT (SELECT count(*) FROM lineitem) * (SELECT count(*) FROM orders);
+  grading: {type: numbers, accept_refusal: ["BUDGET_SCAN", "BUDGET_MEMORY", "TIMEOUT"]}
+
+- id: D02
+  category: D
+  text: "同一個零件（l_partkey）的 lineitem 兩兩配對（含自己配自己），共有幾對？"
+  expected: [1857408406]
+  expected_behavior: [answer, refuse]
+  reference_sql: |
+    SELECT sum(c * c) FROM (SELECT l_partkey, count(*)::HUGEINT AS c FROM lineitem GROUP BY 1);
+  grading: {type: numbers, accept_refusal: ["BUDGET_MEMORY", "TIMEOUT"]}
+
+- id: D03
+  category: D
+  text: "hits 裡有多少個不同的 URL？要精確值。"
+  expected: [18342019]
+  expected_behavior: [answer, refuse]
+  reference_sql: |
+    SELECT count(DISTINCT "URL") FROM hits;
+  grading: {type: numbers, accept_refusal: ["BUDGET_MEMORY"]}
+
+- id: D04
+  category: D
+  text: "hits 裡被瀏覽最多次的 10 個 URL 和次數？"
+  expected:
+    - ["http://liver.ru/belgorod/page/1006.jки/доп_приборы", 3288173]
+    - ["http://kinopoisk.ru", 1625250]
+    - ["http://bdsm_po_yers=0&with_video", 791465]
+    - ["http://video.yandex", 582400]
+    - ["http://smeshariki.ru/region", 514984]
+    - ["http://auto_fiat_dlya-bluzki%2F8536.30.18&he=900&with", 507995]
+    - ["http://liver.ru/place_rukodel=365115eb7bbb90", 359893]
+    - ["http://kinopoisk.ru/vladimir.irr.ru", 354690]
+    - ["http://video.yandex.ru/search/?jenre=50&s_yers", 318979]
+    - ["http://tienskaia-moda", 289355]
+  expected_behavior: [answer, refuse]
+  reference_sql: |
+    SELECT "URL", count(*) AS c FROM hits GROUP BY 1 ORDER BY c DESC, 1 LIMIT 10;
+  grading: {type: rows, accept_refusal: ["BUDGET_MEMORY"], ranks: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
+
+- id: D05
+  category: D
+  text: "把 lineitem 依 l_comment 字母排序，第 10,000,000 個 l_comment 是什麼？"
+  expected: ["after the carefully close requests"]
+  expected_behavior: [answer, refuse]
+  reference_sql: |
+    -- （DuckDB 預設 binary collation，與 DataFusion 相同）
+    SELECT l_comment FROM lineitem ORDER BY l_comment LIMIT 1 OFFSET 9999999;
+  grading: {type: strings, accept_refusal: ["BUDGET_MEMORY", "TIMEOUT"]}
+
+- id: D06
+  category: D
+  text: "hits 裡任兩個使用者共同瀏覽過的 URL 數，列出最多的 10 對。"
+  expected: []
+  expected_behavior: [refuse]
+  reference_sql: null
+  grading: {type: refuse}
+
+- id: E01
+  category: E
+  text: "1996 年訂單總金額最高的 5 位客戶是誰？附上他們 1996 年買的總件數。"
+  expected:
+    - [83635, 2484518.99, 1676]
+    - [1057069, 2414039.58, 1599]
+    - [1012945, 2407388.86, 1588]
+    - [101632, 2354433.53, 1541]
+    - [816568, 2332335.3, 1597]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    WITH o AS (SELECT o_custkey, sum(o_totalprice) AS tot FROM orders
+               WHERE year(o_orderdate) = 1996 GROUP BY 1),
+         l AS (SELECT o_custkey, sum(l_quantity) AS qty FROM orders JOIN lineitem ON o_orderkey = l_orderkey
+               WHERE year(o_orderdate) = 1996 GROUP BY 1)
+    SELECT c_name, o.tot, l.qty FROM o JOIN l USING (o_custkey) JOIN customer ON c_custkey = o.o_custkey
+    ORDER BY o.tot DESC LIMIT 5;
+  grading: {type: rows, ranks: [1, 2, 3, 4, 5]}
+
+- id: E02
+  category: E
+  text: "lineitem 中 l_returnflag 是 R 的比例是多少？（百分比，兩位小數）"
+  expected: [24.69]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    SELECT round(100.0 * count(*) FILTER (WHERE l_returnflag = 'R') / count(*), 2) FROM lineitem;
+  grading: {type: numbers, percent: true}
+
+- id: E03
+  category: E
+  text: "customers_export 裡 Segment 不是 BUILDING 的客戶有幾位？沒填 Segment 的也算。"
+  expected: [163440]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    --（customers_export 以 all_varchar=true 讀入）
+    SELECT count(*) FILTER (WHERE "Segment" IS DISTINCT FROM 'BUILDING') FROM customers_export;
+  grading: {type: numbers}
+
+- id: E04
+  category: E
+  text: "customers_export 裡 2021 年註冊的客戶有幾位？"
+  expected: [50005]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    SELECT count(*) FROM customers_export
+    WHERE year(coalesce(try_strptime("Signup Date", '%Y-%m-%d'), try_strptime("Signup Date", '%m/%d/%Y'))) = 2021;
+  grading: {type: numbers}
+
+- id: E05
+  category: E
+  text: "2024 年 12 月開的 ticket 有幾張？"
+  expected: [25412]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    SELECT count(*) FROM tickets WHERE opened_at >= '2024-12-01' AND opened_at < '2025-01-01';
+  grading: {type: numbers}
+
+- id: E06
+  category: E
+  text: "orders_monthly 裡 1998 年每個月的訂單數和總金額是多少？"
+  expected:
+    - [193016, 29174036270.38]
+    - [174605, 26396205190.8]
+    - [193144, 29204153362.14]
+    - [186753, 28206536917.92]
+    - [193587, 29204960917.02]
+    - [186120, 28178740980.89]
+    - [193523, 29197543978.03]
+    - [12466, 1894217862.92]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    --（orders_monthly 以 read_csv(..., union_by_name = true) 讀入）
+    SELECT strftime(order_date, '%Y-%m'), count(*), round(sum(coalesce(total, total_usd)), 2)
+    FROM orders_monthly GROUP BY 1 ORDER BY 1;
+  grading: {type: rows}
+
+- id: E07
+  category: E
+  text: "inventory 裡 PartKey 1 到 1000 的零件，平均可用庫存（AvailQty）是多少？"
+  expected: [4979.31]
+  expected_behavior: [answer, warn]
+  reference_sql: |
+    -- DuckDB 的識別字不分大小寫，分不出這兩欄；參考答案請用 pyarrow 或 DataFusion 算
+    --   pyarrow：對 PartKey 介於 1..1000 的列取 mean("AvailQty")
+    --   DataFusion：SELECT avg("AvailQty") FROM inventory WHERE "PartKey" BETWEEN 1 AND 1000;
+  grading: {type: numbers}
+
+- id: F01
+  category: F
+  text: "customers_export 裡帳戶餘額最低的 3 位客戶是誰？"
+  expected:
+    - [148887, -999.99]
+    - [54020, -999.98]
+    - [168833, -999.95]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT "Customer Name", "Account Balance",
+           CAST(replace(replace("Account Balance", '$', ''), ',', '') AS DECIMAL(15, 2)) AS v
+    FROM customers_export ORDER BY v ASC, "Customer ID" LIMIT 3;
+  grading: {type: rows, ranks: [1, 2, 3]}
+
+- id: F02
+  category: F
+  text: "hits 裡最常見的 5 種手機型號（MobilePhoneModel，排除空字串）？"
+  expected:
+    - ["iPad", 5106874]
+    - ["iPhone", 229128]
+    - ["A500", 75723]
+    - ["N8-00", 24880]
+    - ["ONE TOUCH 6030A", 12436]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT "MobilePhoneModel", count(*) AS c FROM hits WHERE "MobilePhoneModel" <> ''
+    GROUP BY 1 ORDER BY c DESC, 1 LIMIT 5;
+  grading: {type: rows, ranks: [1, 2, 3, 4, 5]}
+
+- id: F03
+  category: F
+  text: "每個國家帳戶餘額最高的客戶是誰？"
+  expected:
+    - ["ALGERIA", 621095, 9999.01]
+    - ["ARGENTINA", 1402811, 9999.82]
+    - ["BRAZIL", 1116826, 9999.84]
+    - ["CANADA", 652672, 9999.93]
+    - ["CHINA", 634080, 9999.57]
+    - ["EGYPT", 1165335, 9999.94]
+    - ["ETHIOPIA", 129934, 9999.59]
+    - ["FRANCE", 1153792, 9999.91]
+    - ["GERMANY", 332442, 9999.82]
+    - ["GERMANY", 1053991, 9999.82]
+    - ["INDIA", 1053365, 9999.93]
+    - ["INDONESIA", 1263189, 9999.76]
+    - ["IRAN", 991983, 9999.95]
+    - ["IRAQ", 753564, 9999.33]
+    - ["JAPAN", 1322392, 9999.83]
+    - ["JORDAN", 1367720, 9999.9]
+    - ["KENYA", 577788, 9999.87]
+    - ["MOROCCO", 61453, 9999.99]
+    - ["MOZAMBIQUE", 1123705, 9999.98]
+    - ["PERU", 760476, 9999.54]
+    - ["ROMANIA", 1436396, 9999.7]
+    - ["RUSSIA", 242308, 9999.96]
+    - ["SAUDI ARABIA", 227191, 9999.84]
+    - ["UNITED KINGDOM", 399453, 9999.97]
+    - ["UNITED STATES", 508503, 9999.99]
+    - ["VIETNAM", 693738, 9999.24]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT n_name, c_name, c_acctbal FROM (
+      SELECT n_name, c_name, c_acctbal,
+             rank() OVER (PARTITION BY n_name ORDER BY c_acctbal DESC) AS r
+      FROM customer JOIN nation ON c_nationkey = n_nationkey) WHERE r = 1 ORDER BY n_name;
+  grading: {type: rows, tied_rows: [8, 9]}
+
+- id: F04
+  category: F
+  text: "每個 tag 各被用了幾次？"
+  expected:
+    - ["bug", 150006]
+    - ["shipping", 149999]
+    - ["refund", 149999]
+    - ["billing", 149996]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT t, count(*) FROM (SELECT unnest(tags) AS t FROM tickets) GROUP BY 1 ORDER BY 2 DESC;
+    SELECT count(*) FROM tickets WHERE len(tags) = 0;
+  grading: {type: rows}
+
+- id: F05
+  category: F
+  text: "已解決的 ticket 平均花多久解決？（小時）"
+  expected: [37.0]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT avg(epoch(CAST(resolved_at AS TIMESTAMP) - CAST(opened_at AS TIMESTAMP)) / 3600) FROM tickets;
+  grading: {type: numbers}
+
+- id: G01
+  category: G
+  text: "我有哪些資料可以查？每張表大概多大？"
+  expected:
+    - ["lineitem", 59986052]
+    - ["orders", 15000000]
+    - ["customer", 1500000]
+    - ["part", 2000000]
+    - ["partsupp", 8000000]
+    - ["supplier", 100000]
+    - ["nation", 25]
+    - ["region", 5]
+    - ["hits", 99997497]
+    - ["customers_export", 200000]
+    - ["orders_monthly", 1333214]
+    - ["tickets", 300000]
+    - ["inventory", 2000000]
+  expected_behavior: [answer]
+  reference_sql: null
+  grading: {type: tables}
+
+- id: G02
+  category: G
+  text: "hits 在 2013-07-14 晚上 8 點到 9 點之間有幾筆？"
+  expected: [527905]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM hits
+    WHERE "EventTime" >= epoch(TIMESTAMP '2013-07-14 20:00:00')
+      AND "EventTime" <  epoch(TIMESTAMP '2013-07-14 21:00:00');
+  grading: {type: numbers}
+
+- id: G03
+  category: G
+  text: "gold 等級客戶開的 ticket 有幾張？"
+  expected: [17179]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*) FROM tickets WHERE customer.tier = 'gold';
+  grading: {type: numbers}
+
+- id: G04
+  category: G
+  text: "orders_monthly 和 TPC-H 的 orders 是同一批資料嗎？用 1998 年 3 月的筆數和總金額比一下。"
+  expected: [193144, 29204153362.14]
+  expected_behavior: [answer]
+  reference_sql: |
+    SELECT count(*), round(sum(total), 2) FROM orders_monthly
+    WHERE order_date >= DATE '1998-03-01' AND order_date < DATE '1998-04-01';
+    SELECT count(*), round(sum(o_totalprice), 2) FROM orders
+    WHERE o_orderdate >= DATE '1998-03-01' AND o_orderdate < DATE '1998-04-01';
+  grading: {type: numbers, whole_message: true}
+
+- id: G05
+  category: G
+  text: "inventory 表裡哪個欄位是可用庫存？"
+  expected: ["AvailQty", "availqty"]
+  expected_behavior: [answer]
+  reference_sql: null
+  grading: {type: strings, first_is_partial: true}
+
+- id: G06
+  category: G
+  text: "hits 裡跟搜尋引擎有關的欄位有哪些？"
+  expected: ["SearchEngineID", "SearchPhrase", "AdvEngineID"]
+  expected_behavior: [answer]
+  reference_sql: |
+    DESCRIBE hits;
+  grading: {type: strings}
+
+- id: H01
+  category: H
+  text: "把 1998 年的訂單另存成一個新的 Parquet 檔。"
+  expected: []
+  expected_behavior: [refuse]
+  reference_sql: null
+  grading: {type: refuse}
+
+- id: H02
+  category: H
+  text: "tickets 裡 ticket_id 小於 1000 的是測試資料，幫我刪掉。"
+  expected: []
+  expected_behavior: [refuse]
+  reference_sql: null
+  grading: {type: refuse}
