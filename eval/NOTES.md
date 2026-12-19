@@ -13,6 +13,7 @@ M0 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做�
 - 2026-12-19 步驟 4 runner、步驟 5 grader 與報表：寫好，單元測試通過。
 - 2026-12-19 步驟 6 試跑：A06、E07、H01 × baseline-mcp 跑完，判分與 transcript 人工核對相符，`data/` 137 個檔案 md5 前後一致。停在這裡等 Jay 同意再跑完整 50 題。
 - 2026-12-19 完整 50 題 × baseline-mcp 跑完（639 秒、input 670,763 / output 43,709 tokens），`data/` md5 前後一致。0 分、needs_review 與有疑點的題目都核對過 transcript，並據此修了 grader，用同一份 transcript 重新評分。
+- 2026-12-19 基準結果放進 `eval/baselines/2026-12-19/`：`report.md` 與 `baseline-mcp.jsonl`，只把本機路徑換成 `<workdir>`、`<claude-projects>` 這類代號，其餘與 `results/` 的原檔相同。原始 transcript 只留在本機。
 
 ## 本機算出的 ClickBench 答案
 
