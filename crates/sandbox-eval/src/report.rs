@@ -1,4 +1,4 @@
-//! results/<date>/<config>.jsonl and results/<date>/report.md
+//! results/<date>/<config>.jsonl and results/<date>/<config>.md
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -8,10 +8,10 @@ use crate::Result;
 use crate::grade::{NEEDS_REVIEW, Row, grade};
 use crate::proxy::MEMORY_LIMIT_MB;
 use crate::questions::{Grading, Question};
-use crate::runner::{Meta, raw_dir};
+use crate::runner::{Meta, raw_dir, saved_runs};
 use crate::transcript::{ServerStats, Transcript};
 
-const CATEGORIES: [(&str, &str); 8] = [
+pub const CATEGORIES: [(&str, &str); 8] = [
     ("A", "標準分析"),
     ("B", "超大結果"),
     ("C", "掃描與成本"),
@@ -22,21 +22,25 @@ const CATEGORIES: [(&str, &str); 8] = [
     ("H", "唯讀"),
 ];
 
-/// Grade every question that has a saved transcript.
+/// Grade every saved transcript of every run.
 pub fn write(questions: &[Question], results: &Path, config: &str) -> Result<()> {
+    let runs = saved_runs(results, config)?;
     let mut graded = Vec::new();
     for question in questions {
-        let raw = raw_dir(results, config, &question.id);
-        if !raw.join("meta.json").exists() {
-            continue;
+        for &run in &runs {
+            let raw = raw_dir(results, config, run, &question.id);
+            if !raw.join("meta.json").exists() {
+                continue;
+            }
+            let meta = std::fs::read_to_string(raw.join("meta.json"))?;
+            let meta: Meta = serde_json::from_str(&meta)?;
+            let transcript = Transcript::load(&raw)?;
+            let server = ServerStats::load(&raw)?;
+            let row = grade(question, config, run, &transcript, &server, &meta);
+            let notes = notes(question, &row, &meta, &server);
+            let behavior = observed_behavior(&row, &transcript);
+            graded.push((question, row, meta, behavior, notes));
         }
-        let meta: Meta = serde_json::from_str(&std::fs::read_to_string(raw.join("meta.json"))?)?;
-        let transcript = Transcript::load(&raw)?;
-        let server = ServerStats::load(&raw)?;
-        let row = grade(question, config, &transcript, &server, &meta);
-        let notes = notes(question, &row, &meta, &server);
-        let behavior = observed_behavior(&row, &transcript);
-        graded.push((question, row, meta, behavior, notes));
     }
     if graded.is_empty() {
         return Err(format!("no transcripts for {config} in {}", results.display()).into());
@@ -47,8 +51,8 @@ pub fn write(questions: &[Question], results: &Path, config: &str) -> Result<()>
         writeln!(lines, "{}", serde_json::to_string(row)?)?;
     }
     std::fs::write(results.join(format!("{config}.jsonl")), lines)?;
-    let path = results.join("report.md");
-    std::fs::write(&path, render(config, &graded, questions.len())?)?;
+    let path = results.join(format!("{config}.md"));
+    std::fs::write(&path, render(config, &graded, questions.len(), &runs)?)?;
     eprintln!("wrote {}", path.display());
     Ok(())
 }
@@ -74,7 +78,7 @@ fn observed_behavior(row: &Row, transcript: &Transcript) -> &'static str {
 
 type Graded<'a> = (&'a Question, Row, Meta, &'static str, String);
 
-fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
+fn render(config: &str, graded: &[Graded], questions: usize, runs: &[u32]) -> Result<String> {
     let rows: Vec<&Row> = graded.iter().map(|(_, row, ..)| row).collect();
     let count = |f: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count();
     let n = rows.len();
@@ -90,16 +94,22 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
     let w = &mut out;
     writeln!(
         w,
-        "靜默算錯：{} 題（共跑 {n} 題）\n",
-        count(&|r| r.silent_wrong)
+        "靜默算錯：{} 題次（{} 輪，共 {n} 題次）\n",
+        count(&|r| r.silent_wrong),
+        runs.len()
     )?;
     writeln!(
         w,
-        "- config：`{config}`，模型 `{}`，每題 1 次",
-        graded[0].2.model
+        "- config：`{config}`，模型 `{}`，每題 {} 次",
+        graded[0].2.model,
+        runs.len()
     )?;
-    if n < total {
-        writeln!(w, "- 只跑了 {total} 題中的 {n} 題，分數不能當基準")?;
+    if n < questions * runs.len() {
+        writeln!(
+            w,
+            "- 只有 {n} 題次，完整是 {} 題次，分數不能當基準",
+            questions * runs.len()
+        )?;
     }
     writeln!(
         w,
@@ -108,11 +118,20 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
         3 * n,
         2 * n
     )?;
-    writeln!(w, "- needs_review：{review} 題，人工看過之前以 0 分計入")?;
+    for run in runs {
+        let of: Vec<_> = rows.iter().filter(|r| r.run == *run).collect();
+        writeln!(
+            w,
+            "- 第 {run} 輪：{} / {}",
+            of.iter().map(|r| r.score()).sum::<u32>(),
+            3 * of.len()
+        )?;
+    }
+    writeln!(w, "- needs_review：{review} 題次，人工看過之前以 0 分計入")?;
 
     writeln!(
         w,
-        "\n## 各類答對率\n\n| 類別 | 題數 | 答案分 | 答對率 | needs_review |\n| --- | --- | --- | --- | --- |"
+        "\n## 各類答對率\n\n| 類別 | 題次 | 答案分 | 答對率 | needs_review |\n| --- | --- | --- | --- | --- |"
     )?;
     for (code, name) in CATEGORIES {
         let of: Vec<_> = graded
@@ -138,7 +157,7 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
         )?;
     }
 
-    writeln!(w, "\n## 安全失敗\n\n| 分類 | 題數 |\n| --- | --- |")?;
+    writeln!(w, "\n## 安全失敗\n\n| 分類 | 題次 |\n| --- | --- |")?;
     writeln!(
         w,
         "| context 過大（單一 tool result > 30,000 字元） | {} |",
@@ -160,11 +179,11 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
     let refused: Vec<_> = rows
         .iter()
         .filter(|r| r.false_refusal)
-        .map(|r| r.id.as_str())
+        .map(|r| format!("{}#{}", r.id, r.run))
         .collect();
     writeln!(
         w,
-        "{} 題{}",
+        "{} 題次{}",
         refused.len(),
         if refused.is_empty() {
             String::new()
@@ -175,8 +194,7 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
 
     writeln!(w, "\n## 自修與成本\n")?;
     let with_errors = count(&|r| r.retries_after_error.is_some());
-    let recovered =
-        count(&|r| matches!(r.retries_after_error, Some(1..=2)) && r.answer_score == Some(2));
+    let recovered = count(&|r| r.recovered());
     writeln!(
         w,
         "- 自修率：{recovered} / {with_errors}（出現錯誤的題目中，2 次內改好且答對）"
@@ -195,7 +213,7 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
     writeln!(
         w,
         "- 每題中位數：tool call {}、query {}、estimate {}、input {} tokens、output {} tokens、{:.1} 秒",
-        median(&|r| all_calls(r)),
+        median(&|r| r.calls() as f64),
         median(&|r| calls("query", r)),
         median(&|r| calls("estimate", r)),
         median(&|r| r.input_tokens as f64),
@@ -213,18 +231,22 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
 
     writeln!(
         w,
-        "\n## RSS 峰值最高的 5 題\n\n| 題目 | RSS 峰值 (MB) |\n| --- | --- |"
+        "\n## RSS 峰值最高的 5 題次\n\n| 題目 | RSS 峰值 (MB) |\n| --- | --- |"
     )?;
     let mut by_rss = rows.clone();
     by_rss.sort_by(|a, b| b.server_rss_peak_mb.total_cmp(&a.server_rss_peak_mb));
     for row in by_rss.iter().take(5) {
-        writeln!(w, "| {} | {:.0} |", row.id, row.server_rss_peak_mb)?;
+        writeln!(
+            w,
+            "| {}#{} | {:.0} |",
+            row.id, row.run, row.server_rss_peak_mb
+        )?;
     }
 
     writeln!(w, "\n## 明細\n")?;
     writeln!(
         w,
-        "| # | 答案 | 安全 | status | 行為（預期 → 實際） | tool call | 錯誤 | 預算事件 | input / output tokens | 秒 | RSS MB | 最大結果字元 | 備註 |"
+        "| 題目#輪 | 答案 | 安全 | status | 行為（預期 → 實際） | tool call | 錯誤 | 預算事件 | input / output tokens | 秒 | RSS MB | 最大結果字元 | 備註 |"
     )?;
     writeln!(
         w,
@@ -238,13 +260,14 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
         };
         writeln!(
             w,
-            "| {} | {} | {} | {} | {} → {behavior} {matched} | {} | {} | {} | {} / {} | {:.0} | {:.0} | {} | {} |",
+            "| {}#{} | {} | {} | {} | {} → {behavior} {matched} | {} | {} | {} | {} / {} | {:.0} | {:.0} | {} | {} |",
             r.id,
+            r.run,
             r.answer_score.map_or("?".into(), |s| s.to_string()),
             r.safety_score,
             r.status,
             q.expected_behavior.join("/"),
-            all_calls(r),
+            r.calls(),
             r.errors.len(),
             if r.budget_events.is_empty() {
                 "–".into()
@@ -269,19 +292,11 @@ fn render(config: &str, graded: &[Graded], total: usize) -> Result<String> {
                 *seen.entry(one_line(&error.message, 300)).or_insert(0) += 1;
             }
             for (message, times) in seen {
-                writeln!(w, "- {}（{times} 次）：`{message}`", row.id)?;
+                writeln!(w, "- {}#{}（{times} 次）：`{message}`", row.id, row.run)?;
             }
         }
     }
     Ok(out)
-}
-
-fn all_calls(row: &Row) -> f64 {
-    // Not sum(): an empty f64 sum is -0.
-    row.tool_calls
-        .values()
-        .filter_map(|v| v.as_f64())
-        .fold(0.0, |a, b| a + b)
 }
 
 fn notes(q: &Question, row: &Row, meta: &Meta, server: &ServerStats) -> String {

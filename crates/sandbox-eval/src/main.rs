@@ -1,5 +1,6 @@
 //! Runner and grader for the 50-question eval. See eval/SPEC.md.
 
+mod compare;
 mod grade;
 mod proxy;
 mod questions;
@@ -12,17 +13,21 @@ use std::path::PathBuf;
 pub type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 const USAGE: &str = "usage:
-  sandbox-eval run --config <name> [--ids A06,E07] [--date YYYY-MM-DD] [--model <id>] -- <server command...>
+  sandbox-eval run --config <name> [--run 1] [--ids A06,E07] [--date YYYY-MM-DD] [--model <id>] -- <server command...>
   sandbox-eval grade --config <name> [--date YYYY-MM-DD]
+  sandbox-eval compare --config <name>,<name> [--date YYYY-MM-DD]
   sandbox-eval proxy --log <file> -- <server command...>      (internal, started by `run`)
 
-Run from the repo root. `run` grades at the end; `grade` re-scores saved transcripts.";
+Run from the repo root. `run` asks each question once and keeps it as run number --run. It
+grades at the end; `grade` re-scores the saved transcripts of all runs. `compare` puts graded
+configs side by side. --date names the folder below results/.";
 
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
 #[derive(Default)]
 struct Args {
     config: Option<String>,
+    run: Option<u32>,
     ids: Option<Vec<String>>,
     date: Option<String>,
     model: Option<String>,
@@ -40,6 +45,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         let value = args.next().ok_or(USAGE)?;
         match flag.as_str() {
             "--config" => parsed.config = Some(value),
+            "--run" => parsed.run = Some(value.parse().map_err(|_| USAGE)?),
             "--ids" => parsed.ids = Some(value.split(',').map(str::to_string).collect()),
             "--date" => parsed.date = Some(value),
             "--model" => parsed.model = Some(value),
@@ -80,12 +86,14 @@ async fn main() -> Result<()> {
                 args.ids.as_deref(),
                 &results,
                 &config,
+                args.run.unwrap_or(1),
                 model,
                 &args.command,
             )
             .await?;
         }
         "grade" => {}
+        "compare" => return compare::write(&questions, &results, &config),
         _ => return Err(USAGE.into()),
     }
     report::write(&questions, &results, &config)

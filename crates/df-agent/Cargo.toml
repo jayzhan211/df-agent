@@ -1,0 +1,15 @@
+[package]
+name = "df-agent"
+description = "MCP server that lets AI agents run read-only SQL on local Parquet, CSV and JSON files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+df-agent-core = { path = "../df-agent-core" }
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio.workspace = true

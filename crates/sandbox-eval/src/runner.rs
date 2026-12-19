@@ -33,8 +33,20 @@ pub struct Meta {
     pub files_changed: Vec<String>,
 }
 
-pub fn raw_dir(results: &Path, config: &str, id: &str) -> PathBuf {
-    results.join("raw").join(config).join(id)
+pub fn raw_dir(results: &Path, config: &str, run: u32, id: &str) -> PathBuf {
+    let config = results.join("raw").join(config);
+    config.join(run.to_string()).join(id)
+}
+
+/// The numbers of the saved runs of a config.
+pub fn saved_runs(results: &Path, config: &str) -> Result<Vec<u32>> {
+    let dir = results.join("raw").join(config);
+    let mut runs = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        runs.extend(entry?.file_name().to_string_lossy().parse::<u32>());
+    }
+    runs.sort();
+    Ok(runs)
 }
 
 pub async fn run(
@@ -42,6 +54,7 @@ pub async fn run(
     ids: Option<&[String]>,
     results: &Path,
     config: &str,
+    run: u32,
     model: &str,
     server: &[String],
 ) -> Result<()> {
@@ -65,7 +78,7 @@ pub async fn run(
         let before = md5_all(DATA_DIR.as_ref())?;
         for (i, question) in selected.iter().enumerate() {
             eprintln!("[{}/{}] {}", i + 1, selected.len(), question.id);
-            let raw = raw_dir(results, config, &question.id);
+            let raw = raw_dir(results, config, run, &question.id);
             let meta = run_one(question, &raw, model, &server).await?;
             eprintln!("    {:.0}s", meta.wall_s);
         }

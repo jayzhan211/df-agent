@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/baseline-mcp", "crates/sandbox-eval"]
+members = ["crates/baseline-mcp", "crates/df-agent", "crates/df-agent-core", "crates/sandbox-eval"]
 
 [workspace.package]
 version = "0.0.0"

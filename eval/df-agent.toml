@@ -1,0 +1,63 @@
+# The 13 tables of the eval, as eval/SPEC.md「註冊方式」says.
+# Paths are relative to this file.
+
+[[table]]
+name = "lineitem"
+path = "../data/tpch_sf10/lineitem"
+
+[[table]]
+name = "orders"
+path = "../data/tpch_sf10/orders"
+
+[[table]]
+name = "customer"
+path = "../data/tpch_sf10/customer.parquet"
+
+[[table]]
+name = "part"
+path = "../data/tpch_sf10/part.parquet"
+
+[[table]]
+name = "partsupp"
+path = "../data/tpch_sf10/partsupp.parquet"
+
+[[table]]
+name = "supplier"
+path = "../data/tpch_sf10/supplier.parquet"
+
+[[table]]
+name = "nation"
+path = "../data/tpch_sf10/nation.parquet"
+
+[[table]]
+name = "region"
+path = "../data/tpch_sf10/region.parquet"
+
+[[table]]
+name = "customers_export"
+path = "../data/messy/crm/customers_export.csv"
+
+[[table]]
+name = "orders_monthly"
+path = "../data/messy/orders_monthly"
+
+[[table]]
+name = "tickets"
+path = "../data/messy/support/tickets.jsonl"
+
+[[table]]
+name = "inventory"
+path = "../data/messy/warehouse/Inventory.parquet"
+
+[[table]]
+name = "hits_raw"
+path = "../data/hits"
+binary_as_string = true
+hidden = true
+
+[[view]]
+name = "hits"
+sql = '''
+SELECT * EXCEPT ("EventDate"),
+       CAST(CAST("EventDate" AS INTEGER) AS DATE) AS "EventDate"
+FROM hits_raw'''

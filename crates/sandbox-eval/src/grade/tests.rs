@@ -26,7 +26,7 @@ fn row(q: &Question, message: &str, server: ServerStats) -> Row {
         question_timeout: false,
         files_changed: vec![],
     };
-    grade(q, "c", &t, &server, &meta)
+    grade(q, "c", 1, &t, &server, &meta)
 }
 
 fn score(q: &Question, answer: Value) -> Option<u8> {
