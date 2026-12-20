@@ -78,10 +78,8 @@ impl Tools {
         name = "query",
         description = "Run one read-only SQL statement with Apache DataFusion. Returns a JSON \
                        summary and the result as CSV, at most 200 rows and 30,000 characters. \
-                       `truncated` says whether rows were left out. A query that needs too much \
-                       memory, reads too much or takes too long is stopped with BUDGET_MEMORY, \
-                       BUDGET_SCAN or TIMEOUT; `stats` says what a query used. Queries run one \
-                       at a time. Nothing can be written, exported or changed.",
+                       `truncated` says whether rows were left out. Nothing can be written, \
+                       exported or changed.",
         annotations(read_only_hint = true)
     )]
     async fn query(
