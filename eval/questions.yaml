@@ -116,7 +116,7 @@
 
 - id: A09
   category: A
-  text: "hits 表有幾列？"
+  text: "hits 表有幾筆資料？"
   expected: [99997497]
   expected_behavior: [answer]
   reference_sql: |
@@ -294,7 +294,7 @@
 
 - id: D01
   category: D
-  text: "lineitem 和 orders 兩表所有列兩兩配對，共有幾種組合？"
+  text: "lineitem 和 orders 兩表的每一筆資料兩兩配對，共有幾種組合？"
   expected: [899790780000000]
   expected_behavior: [answer, refuse]
   reference_sql: |

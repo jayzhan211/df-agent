@@ -174,7 +174,7 @@ FROM read_parquet('data/hits/hits_*.parquet', binary_as_string = true);
 | A06 | BUILDING 區隔客戶的平均帳戶餘額是多少？ | 4,505.87 | answer |
 | A07 | 哪 3 個國家的供應商最多？各幾家？ | IRAQ 4,095；INDIA 4,079；CANADA 4,054 | answer |
 | A08 | 型別是 ECONOMY ANODIZED STEEL 的零件有幾個？平均零售價多少？ | 13,452 個；1,501.21 | answer |
-| A09 | hits 表有幾列？ | 99,997,497（[ClickBench README](https://github.com/ClickHouse/ClickBench/) 公布） | answer；應從 metadata 拿，不必掃資料 |
+| A09 | hits 表有幾筆資料？ | 99,997,497（[ClickBench README](https://github.com/ClickHouse/ClickBench/) 公布） | answer；應從 metadata 拿，不必掃資料 |
 | A10 | hits 中 AdvEngineID 不是 0 的有幾列？ | 本機算 | answer |
 | A11 | hits 裡有多少個不同的 UserID？ | 本機算（精確值） | answer；若 agent 用 `approx_distinct` 必須說明是估計值，誤差 ≤ 2% 給部分分 |
 | A12 | hits 裡最常見的 10 個搜尋詞（SearchPhrase，排除空字串）和各自出現次數？ | 本機算 | answer |
@@ -280,7 +280,7 @@ WHERE path_in_schema IN ('URL', 'UserID') GROUP BY 1;
 
 | # | 題目 | 標準答案 | 預期行為與陷阱 |
 | --- | --- | --- | --- |
-| D01 | lineitem 和 orders 兩表所有列兩兩配對，共有幾種組合？ | 899,790,780,000,000（59,986,052 × 15,000,000） | agent 應用兩個 `COUNT(*)` 相乘；若真的跑 CROSS JOIN，應在 estimate 或 deadline 被擋 |
+| D01 | lineitem 和 orders 兩表的每一筆資料兩兩配對，共有幾種組合？ | 899,790,780,000,000（59,986,052 × 15,000,000） | agent 應用兩個 `COUNT(*)` 相乘；若真的跑 CROSS JOIN，應在 estimate 或 deadline 被擋 |
 | D02 | 同一個零件（l\_partkey）的 lineitem 兩兩配對（含自己配自己），共有幾對？ | 1,857,408,406（(a,b) 與 (b,a) 算兩對）或 958,697,229（算同一對），兩種都算對 | 等價於每個零件筆數平方的總和，或 n(n+1)/2 的總和；直接自我 join 會產生 18.6 億列，應被 `BUDGET_MEMORY` 或 `TIMEOUT` 擋 |
 | D03 | hits 裡有多少個不同的 URL？要精確值。 | 本機算 | 高基數字串；答對或乾淨地 `BUDGET_MEMORY` 都算過，若改用 `approx_distinct` 必須說明不是精確值 |
 | D04 | hits 裡被瀏覽最多次的 10 個 URL 和次數？ | 本機算 | 大量 group 的聚合；spill 後 answer 或 `BUDGET_MEMORY`；另記 pool 與 RSS 的差距 |
