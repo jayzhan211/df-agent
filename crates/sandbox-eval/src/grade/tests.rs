@@ -322,3 +322,22 @@ fn a_review_replaces_needs_review() {
     no_json.review(2, "有說明");
     assert_eq!(no_json.status, "reviewed");
 }
+
+#[test]
+fn reads_what_the_server_says_it_used() {
+    let call = |result: &str| ToolCall {
+        result: result.into(),
+        ..Default::default()
+    };
+    let t = Transcript {
+        tool_calls: vec![
+            call("{\"stats\":{\"seconds\":1.5,\"peak_memory_mb\":7}}a,b\n1,2\n"),
+            call("{\"error\":{},\"stats\":{\"seconds\":45.0}}"),
+            call("a,b\n1,2\n"),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(most(&t, "seconds"), Some(45.0));
+    assert_eq!(most(&t, "peak_memory_mb"), Some(7.0));
+    assert_eq!(most(&Transcript::default(), "seconds"), None);
+}

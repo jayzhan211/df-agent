@@ -251,6 +251,21 @@ fn render(config: &str, graded: &[Graded], questions: usize, runs: &[u32]) -> Re
         )?;
     }
 
+    let gap = |r: &Row| r.pool_peak_mb.map(|pool| r.server_rss_peak_mb - pool);
+    let mut by_gap: Vec<_> = rows.iter().filter(|r| gap(r).is_some()).collect();
+    by_gap.sort_by(|a, b| gap(b).partial_cmp(&gap(a)).expect("finite"));
+    if !by_gap.is_empty() {
+        writeln!(
+            w,
+            "\n## server 自己報的記憶體與 RSS 差距最大的 5 題次\n\n| 題目 | server 報的 (MB) | RSS 峰值 (MB) |\n| --- | --- | --- |"
+        )?;
+    }
+    for row in by_gap.iter().take(5) {
+        let pool = row.pool_peak_mb.unwrap_or(0.0);
+        let rss = row.server_rss_peak_mb;
+        writeln!(w, "| {}#{} | {pool:.0} | {rss:.0} |", row.id, row.run)?;
+    }
+
     writeln!(w, "\n## 明細\n")?;
     writeln!(
         w,

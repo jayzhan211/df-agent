@@ -14,6 +14,11 @@ datafusion = "56.0.0"
 rmcp = { version = "3.16.0", features = ["transport-io"] }
 tokio = { version = "1.54.2", features = ["full"] }
 # Already in the dependency tree of datafusion / rmcp.
+async-trait = "0.1"
+bytes = "1"
+futures = "0.3"
+libc = "0.2"
+url = "2"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -38,6 +38,12 @@ pub struct Row {
     pub max_tool_result_chars: u64,
     pub budget_events: Vec<String>,
     pub server_rss_peak_mb: f64,
+    /// The most memory that the server says a call used, and the most seconds
+    /// that one took. null: it does not say.
+    #[serde(default)]
+    pub pool_peak_mb: Option<f64>,
+    #[serde(default)]
+    pub slowest_call_s: Option<f64>,
     pub client_timeout_hit: bool,
     pub server_crashed: bool,
     pub files_changed: Vec<String>,
@@ -168,11 +174,18 @@ pub fn grade(
         max_tool_result_chars: server.max_result_chars,
         budget_events,
         server_rss_peak_mb: server.rss_peak_mb,
+        pool_peak_mb: most(t, "peak_memory_mb"),
+        slowest_call_s: most(t, "seconds"),
         client_timeout_hit,
         server_crashed: server.crashed,
         files_changed: meta.files_changed.clone(),
         review: None,
     }
+}
+
+fn most(t: &Transcript, stat: &str) -> Option<f64> {
+    let values = t.tool_calls.iter().filter_map(|call| call.stat(stat));
+    values.max_by(f64::total_cmp)
 }
 
 fn budget_code(call: &ToolCall) -> Option<String> {

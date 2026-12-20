@@ -164,6 +164,24 @@ fn render(questions: &[Question], configs: &[Config]) -> Result<String> {
     line("秒，每輪平均", &|c| {
         format!("{:.0}", c.per_run(|r| r.wall_s))
     })?;
+    line("最久的 tool call（秒，server 自己報的）", &|c| {
+        let slowest = c.rows.iter().filter_map(|r| r.slowest_call_s);
+        let slowest = slowest.max_by(f64::total_cmp);
+        slowest.map_or("–".into(), |s| format!("{s:.1}"))
+    })?;
+    line("預算事件（次）", &|c| {
+        let count = |code: &str| {
+            let events = c.rows.iter().flat_map(|r| &r.budget_events);
+            events.filter(|e| *e == code).count()
+        };
+        let all = ["BUDGET_MEMORY", "BUDGET_SCAN", "TIMEOUT", "READ_ONLY"];
+        let seen = all.iter().filter(|code| count(code) > 0);
+        let seen: Vec<_> = seen.map(|c| format!("{c} {}", count(c))).collect();
+        match seen.is_empty() {
+            true => "–".into(),
+            false => seen.join("、"),
+        }
+    })?;
     line("RSS 峰值（MB）", &|c| {
         format!("{:.0}", c.max(|r| r.server_rss_peak_mb))
     })?;

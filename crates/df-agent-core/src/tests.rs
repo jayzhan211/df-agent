@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::{Error, MAX_REPLY_CHARS, MAX_ROWS, Sandbox};
+use crate::{Error, MAX_REPLY_CHARS, MAX_ROWS, Result, Sandbox};
 
 /// A folder with these files, opened with this config.
 async fn sandbox(files: &[(&str, &str)], config: &str) -> (TempDir, Sandbox) {
@@ -14,7 +14,7 @@ async fn sandbox(files: &[(&str, &str)], config: &str) -> (TempDir, Sandbox) {
         std::fs::write(path, content).unwrap();
     }
     let config = write_config(dir.path(), config);
-    let sandbox = Sandbox::open(&config).await.unwrap();
+    let sandbox = Sandbox::open(&config, dir.path()).await.unwrap();
     (dir, sandbox)
 }
 
@@ -334,6 +334,90 @@ async fn many_warnings_still_fit() {
     }
 }
 
+/// A sandbox without tables.
+async fn limited(limits: &str) -> (TempDir, Sandbox) {
+    sandbox(&[], &format!("[limits]\n{limits}\n")).await
+}
+
+/// The `code` and the whole error.
+fn over_budget(reply: Result<Vec<String>>) -> (String, Value) {
+    match reply {
+        Err(e @ Error::OverBudget(_)) => {
+            let error: Value = serde_json::from_str(&e.to_reply()).unwrap();
+            assert!(error["stats"]["seconds"].is_number(), "{error}");
+            assert!(error["error"]["hint"].is_string(), "{error}");
+            (error["error"]["code"].as_str().unwrap().into(), error)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+const DISTINCT: &str = "SELECT count(DISTINCT value) FROM generate_series(1, 3000000)";
+
+#[tokio::test]
+async fn replies_say_what_the_query_used() {
+    let (_dir, sandbox) = people().await;
+    for reply in [
+        sandbox.query("SELECT * FROM people").await.unwrap(),
+        sandbox.describe_table("people", &[]).await.unwrap(),
+        sandbox.list_tables().await.unwrap(),
+    ] {
+        let stats = &summary(&reply)["stats"];
+        assert!(stats["seconds"].is_number(), "{stats}");
+        assert!(stats["scanned_mb"].is_number(), "{stats}");
+        assert!(stats["peak_memory_mb"].is_number(), "{stats}");
+    }
+    let reply = sandbox.query(DISTINCT).await.unwrap();
+    assert!(summary(&reply)["stats"]["peak_memory_mb"].as_u64() > Some(10));
+}
+
+#[tokio::test]
+async fn memory_is_limited() {
+    // Cannot go on with temporary files.
+    let (_dir, join) = limited("memory_mb = 8").await;
+    let sql = "SELECT count(*) FROM generate_series(1, 3000000) a \
+         JOIN generate_series(1, 3000000) b ON a.value = b.value";
+    let (code, error) = over_budget(join.query(sql).await);
+    assert_eq!(code, "BUDGET_MEMORY");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("more than 8 MB of memory"), "{message}");
+    assert!(join.query("SELECT 1").await.is_ok());
+
+    // Can, if there is room for them.
+    let (_dir, spill) = limited("memory_mb = 64").await;
+    let reply = spill.query(DISTINCT).await.unwrap();
+    assert_eq!(reply[1].lines().nth(1), Some("3000000"));
+    let (_dir, full) = limited("memory_mb = 24\ntemp_disk_mb = 1").await;
+    let (code, error) = over_budget(full.query(DISTINCT).await);
+    assert_eq!(code, "BUDGET_MEMORY");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("temporary disk space"), "{error}");
+}
+
+#[tokio::test]
+async fn bytes_read_are_limited() {
+    let line = format!("1,{}\n", "x".repeat(1_000));
+    let big = format!("id,text\n{}", line.repeat(1_500));
+    let files = [("small.csv", "id\n1\n"), ("big.csv", big.as_str())];
+    let config = r#"
+        [limits]
+        scan_mb = 1
+        [[table]]
+        name = "small"
+        path = "small.csv"
+        [[table]]
+        name = "big"
+        path = "big.csv"
+    "#;
+    let (_dir, sandbox) = sandbox(&files, config).await;
+    let (code, _) = over_budget(sandbox.query("SELECT count(*) FROM big").await);
+    assert_eq!(code, "BUDGET_SCAN");
+    // The count starts again for every query.
+    for _ in 0..3 {
+        assert!(sandbox.query("SELECT count(*) FROM small").await.is_ok());
+    }
+}
+
 #[tokio::test]
 async fn config_mistakes_are_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -357,9 +441,15 @@ async fn config_mistakes_are_reported() {
             "[[table]]\nname = \"a\"\npath = \"a.csv\"\nbinary_as_string = true",
             "Parquet only",
         ),
+        ("[limits]\ntime_s = 0", "time_s"),
+        ("[limits]\nmemory = 1", "memory"),
     ] {
         let path = write_config(dir.path(), config);
-        let error = Sandbox::open(&path).await.err().expect(config).to_string();
+        let error = Sandbox::open(&path, dir.path())
+            .await
+            .err()
+            .expect(config)
+            .to_string();
         assert!(error.contains(expected), "{config}: {error}");
     }
 }

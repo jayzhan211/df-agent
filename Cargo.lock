@@ -1387,9 +1387,12 @@ name = "df-agent"
 version = "0.0.0"
 dependencies = [
  "df-agent-core",
+ "libc",
  "rmcp",
  "schemars",
  "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -1397,12 +1400,16 @@ dependencies = [
 name = "df-agent-core"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "bytes",
  "datafusion",
+ "futures",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml",
+ "url",
 ]
 
 [[package]]

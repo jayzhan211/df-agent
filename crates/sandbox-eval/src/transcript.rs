@@ -17,6 +17,14 @@ pub struct ToolCall {
     pub is_error: bool,
 }
 
+impl ToolCall {
+    /// A number in the `stats` of the JSON that the result starts with.
+    pub fn stat(&self, name: &str) -> Option<f64> {
+        let mut values = serde_json::Deserializer::from_str(&self.result).into_iter::<Value>();
+        values.next()?.ok()?["stats"][name].as_f64()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Transcript {
     pub final_message: String,

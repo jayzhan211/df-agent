@@ -169,29 +169,36 @@ async fn sample_rss(pid: u32, log: Log) {
     loop {
         interval.tick().await;
         // RSS leaves out compressed and swapped pages, the footprint does not.
-        let footprint = footprint_mb(pid).unwrap_or(0.0);
+        // The server may have processes that do the work.
+        let pids: Vec<u32> = [pid].into_iter().chain(children(pid).await).collect();
+        let footprint: f64 = pids.iter().filter_map(|pid| footprint_mb(*pid)).sum();
         if footprint > MEMORY_LIMIT_MB {
             log.write(json!({"event": "memory_limit", "footprint_mb": footprint.round()}));
             // SAFETY: plain syscall. The pid is our child, not yet waited for.
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
             return;
         }
-        let output = Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid.to_string()])
-            .output()
-            .await;
-        let Some(kib) = output
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse::<f64>().ok())
-        else {
-            continue;
-        };
-        let mib = kib / 1024.0;
+        let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+        let kib = numbers_from("ps", &["-o", "rss=", "-p", &pids.join(",")]).await;
+        let mib = kib.iter().sum::<f64>() / 1024.0;
         if mib > peak + 1.0 {
             peak = mib;
             log.write(json!({"event": "rss_peak", "mb": mib.round()}));
         }
     }
+}
+
+async fn children(pid: u32) -> Vec<u32> {
+    let pids = numbers_from("pgrep", &["-P", &pid.to_string()]).await;
+    pids.into_iter().map(|pid| pid as u32).collect()
+}
+
+/// One number per line of output. None on failure: the process may be gone.
+async fn numbers_from(program: &str, args: &[&str]) -> Vec<f64> {
+    let output = Command::new(program).args(args).output().await;
+    let text = output.map_or_else(|_| Vec::new(), |o| o.stdout);
+    let text = String::from_utf8_lossy(&text);
+    text.lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
 
 #[cfg(target_os = "macos")]

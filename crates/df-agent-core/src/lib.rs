@@ -1,9 +1,12 @@
 //! Read-only SQL on local files for AI agents.
 //!
 //! Every reply is small enough for an agent's context, and nothing that an
-//! agent sends can change data. Memory, scan and time budgets are not here yet.
+//! agent sends can change data. Every query has a limit on memory, bytes read,
+//! time and temporary disk space.
 
+mod budget;
 mod config;
+mod metered;
 mod output;
 mod read_only;
 mod tables;
@@ -11,8 +14,8 @@ mod tables;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::TableReference;
@@ -25,11 +28,15 @@ use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
+use datafusion::sql::parser::Statement;
 use serde_json::{Map, Value, json};
 
-use config::Config;
+use budget::Usage;
 use output::to_csv;
 use tables::TableInfo;
+
+pub use budget::OverBudget;
+pub use config::{Config, Limits};
 
 /// Characters in one reply, everything included.
 pub const MAX_REPLY_CHARS: usize = 30_000;
@@ -51,6 +58,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     /// The statement would write, or change the session.
     ReadOnly,
+    /// The query hit one of its limits.
+    OverBudget(Box<OverBudget>),
     DataFusion(DataFusionError),
     Other(String),
 }
@@ -67,6 +76,7 @@ impl std::fmt::Display for Error {
                 }});
                 write!(f, "{error}")
             }
+            Error::OverBudget(e) => write!(f, "{e}"),
             Error::DataFusion(e) => write!(f, "{e}"),
             Error::Other(message) => write!(f, "{message}"),
         }
@@ -101,7 +111,24 @@ impl Error {
     }
 }
 
+/// Refuse a statement that does not only read, without running it.
+pub fn check(sql: &str) -> Result<()> {
+    read_only::parse(sql).map(drop)
+}
+
+/// Runs one query at a time. What it does not do is to stop one that takes too
+/// long, or that needs memory which DataFusion does not account for.
 pub struct Sandbox {
+    tables: Tables,
+    limits: Limits,
+    temp_dir: PathBuf,
+    /// Of the running query.
+    usage: Mutex<Option<Arc<Usage>>>,
+}
+
+/// What the agent can query. The methods take the session to use, which has the
+/// limits of one call.
+struct Tables {
     ctx: SessionContext,
     tables: Vec<TableInfo>,
 }
@@ -115,24 +142,74 @@ struct Size {
 
 impl Sandbox {
     /// Register the tables of a config file. Its paths are relative to it.
-    pub async fn open(config_path: &Path) -> Result<Self> {
+    /// Queries that need more memory than they may use put files in `temp_dir`.
+    pub async fn open(config_path: &Path, temp_dir: &Path) -> Result<Self> {
         let config = Config::load(config_path)?;
         let base = config_path.parent().unwrap_or(Path::new(""));
         let options = SessionConfig::new().with_information_schema(true);
         let ctx = SessionContext::new_with_config(options);
         let tables = tables::register_all(&ctx, &config, base).await?;
-        Ok(Sandbox { ctx, tables })
+        Ok(Sandbox {
+            tables: Tables { ctx, tables },
+            limits: config.limits,
+            temp_dir: temp_dir.into(),
+            usage: Mutex::default(),
+        })
     }
 
     /// A summary as JSON, then one CSV line per table.
     pub async fn list_tables(&self) -> Result<Vec<String>> {
+        self.run(async |ctx| self.tables.list(ctx).await).await
+    }
+
+    /// A summary as JSON, then the columns, then sample rows as CSV.
+    pub async fn describe_table(&self, table: &str, columns: &[String]) -> Result<Vec<String>> {
+        self.run(async |ctx| self.tables.describe(ctx, table, columns).await)
+            .await
+    }
+
+    /// A summary as JSON, then the rows as CSV.
+    pub async fn query(&self, sql: &str) -> Result<Vec<String>> {
+        let statement = read_only::parse(sql)?;
+        self.run(async |ctx| self.tables.query(ctx, statement).await)
+            .await
+    }
+
+    /// What the running query has used so far.
+    pub fn stats(&self) -> Option<Value> {
+        let usage = self.usage.lock().expect("no panic while locked");
+        usage.as_ref().map(|u| u.stats())
+    }
+
+    fn set_usage(&self, usage: Option<Arc<Usage>>) {
+        *self.usage.lock().expect("no panic while locked") = usage;
+    }
+
+    async fn run(
+        &self,
+        work: impl AsyncFnOnce(&SessionContext) -> Result<Reply>,
+    ) -> Result<Vec<String>> {
+        let usage = Arc::new(Usage::new(self.limits));
+        self.set_usage(Some(usage.clone()));
+        let ctx = usage.session(&self.tables.ctx, &self.temp_dir)?;
+        let reply = work(&ctx).await;
+        self.set_usage(None);
+        match reply {
+            Ok(reply) => Ok(reply.into_blocks(usage.stats())),
+            Err(e) => Err(usage.explain(e)),
+        }
+    }
+}
+
+impl Tables {
+    async fn list(&self, ctx: &SessionContext) -> Result<Reply> {
         let warnings = tables::limited(self.tables.iter().flat_map(|t| &t.warnings));
         let max_chars = MAX_REPLY_CHARS - SUMMARY_CHARS - json_chars(&warnings);
         let mut csv = String::from("table,format,path,files,bytes,rows\n");
         let mut unknown_rows = false;
         let mut listed = 0;
         for table in &self.tables {
-            let size = self.size_of(&table.name).await?;
+            let size = size_of(ctx, &table.name).await?;
             let path = table.path.as_ref().map(|p| p.display().to_string());
             let line = format!(
                 "{},{},{},{},{},{}\n",
@@ -164,16 +241,22 @@ impl Sandbox {
         }
         let mut summary = Map::new();
         summary.insert("tables".into(), json!(self.tables.len()));
-        Ok(reply(summary, hints, warnings, vec![csv]))
+        Ok(Reply {
+            summary,
+            hints,
+            warnings,
+            blocks: vec![csv],
+        })
     }
 
-    /// A summary as JSON, then the columns, then sample rows as CSV.
-    pub async fn describe_table(&self, table: &str, columns: &[String]) -> Result<Vec<String>> {
+    async fn describe(
+        &self,
+        ctx: &SessionContext,
+        table: &str,
+        columns: &[String],
+    ) -> Result<Reply> {
         let info = self.find_table(table)?;
-        let frame = self
-            .ctx
-            .table(TableReference::bare(info.name.as_str()))
-            .await?;
+        let frame = ctx.table(TableReference::bare(info.name.as_str())).await?;
         let schema = frame.schema().as_arrow().clone();
         let picked = match columns {
             [] => (0..schema.fields().len()).collect(),
@@ -182,7 +265,7 @@ impl Sandbox {
                 .map(|name| find_column(&schema, name))
                 .collect::<Result<Vec<_>>>()?,
         };
-        let size = self.size_of(&info.name).await?;
+        let size = size_of(ctx, &info.name).await?;
 
         let mut summary = Map::new();
         summary.insert("table".into(), json!(quote_identifier(&info.name)));
@@ -235,13 +318,16 @@ impl Sandbox {
             )?;
             blocks.push(format!("-- sample rows\n{}", csv.text));
         }
-        Ok(reply(summary, hints, info.warnings.clone(), blocks))
+        Ok(Reply {
+            summary,
+            hints,
+            warnings: info.warnings.clone(),
+            blocks,
+        })
     }
 
-    /// A summary as JSON, then the rows as CSV.
-    pub async fn query(&self, sql: &str) -> Result<Vec<String>> {
-        let statement = read_only::parse(sql)?;
-        let state = self.ctx.state();
+    async fn query(&self, ctx: &SessionContext, statement: Statement) -> Result<Reply> {
+        let state = ctx.state();
         let uses = state.resolve_table_references(&statement)?;
         let warnings = tables::warnings_for(&self.tables, &uses);
         let plan = state.statement_to_plan(statement).await?;
@@ -310,7 +396,12 @@ impl Sandbox {
                 schema.fields().len()
             ));
         }
-        Ok(reply(summary, hints, warnings, vec![csv.text]))
+        Ok(Reply {
+            summary,
+            hints,
+            warnings,
+            blocks: vec![csv.text],
+        })
     }
 
     fn find_table(&self, name: &str) -> Result<&TableInfo> {
@@ -330,21 +421,21 @@ impl Sandbox {
                 ))
             })
     }
+}
 
-    /// From file metadata, without reading the data.
-    async fn size_of(&self, table: &str) -> Result<Size> {
-        let frame = self.ctx.table(TableReference::bare(table)).await?;
-        let plan = frame.create_physical_plan().await?;
-        // One file can be split over several partitions.
-        let mut files = HashMap::new();
-        collect_files(&plan, &mut files);
-        let statistics = StatisticsContext::new().compute(plan.as_ref(), &StatisticsArgs::new())?;
-        Ok(Size {
-            files: files.len(),
-            bytes: files.values().sum(),
-            rows: statistics.num_rows,
-        })
-    }
+/// From file metadata, without reading the data.
+async fn size_of(ctx: &SessionContext, table: &str) -> Result<Size> {
+    let frame = ctx.table(TableReference::bare(table)).await?;
+    let plan = frame.create_physical_plan().await?;
+    // One file can be split over several partitions.
+    let mut files = HashMap::new();
+    collect_files(&plan, &mut files);
+    let statistics = StatisticsContext::new().compute(plan.as_ref(), &StatisticsArgs::new())?;
+    Ok(Size {
+        files: files.len(),
+        bytes: files.values().sum(),
+        rows: statistics.num_rows,
+    })
 }
 
 fn collect_files(plan: &Arc<dyn ExecutionPlan>, files: &mut HashMap<String, u64>) {
@@ -401,20 +492,26 @@ fn json_chars(warnings: &[String]) -> usize {
     json!(warnings).to_string().chars().count()
 }
 
-/// The summary goes first: an agent should see `truncated` before the rows.
-fn reply(
-    mut summary: Map<String, Value>,
+struct Reply {
+    summary: Map<String, Value>,
     hints: Vec<String>,
     warnings: Vec<String>,
     blocks: Vec<String>,
-) -> Vec<String> {
-    if !hints.is_empty() {
-        summary.insert("hint".into(), json!(hints.join(" ")));
+}
+
+impl Reply {
+    /// The summary goes first: an agent should see `truncated` before the rows.
+    fn into_blocks(self, stats: Value) -> Vec<String> {
+        let mut summary = self.summary;
+        if !self.hints.is_empty() {
+            summary.insert("hint".into(), json!(self.hints.join(" ")));
+        }
+        if !self.warnings.is_empty() {
+            summary.insert("warnings".into(), json!(self.warnings));
+        }
+        summary.insert("stats".into(), stats);
+        let mut all = vec![Value::Object(summary).to_string()];
+        all.extend(self.blocks);
+        all
     }
-    if !warnings.is_empty() {
-        summary.insert("warnings".into(), json!(warnings));
-    }
-    let mut all = vec![Value::Object(summary).to_string()];
-    all.extend(blocks);
-    all
 }
