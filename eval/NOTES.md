@@ -1,10 +1,10 @@
 # NOTES
 
-M0 與 M1 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
+M0 到 M2 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
 
 ## 進度
 
-- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `~/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown（原檔 sha256 `c16457781c42…`）。之後只依 Jay 的決定改過 D06、F01、G01、D02（見下方第 6–8、11 點）；Claude Doc 沒有同步修改。
+- 2026-12-19 準備：repo 名稱 `df-agent`、路徑 `~/df-agent`（Jay 決定）。`eval/SPEC.md` 由 Claude Doc「Agent 查詢沙盒 M0：50 題 eval 規格與交接 prompt」匯出成 Markdown（原檔 sha256 `c16457781c42…`）。之後只依 Jay 的決定改過 D06、F01、G01、D02、A09、D01（見下方第 6–8、11、12 點）；Claude Doc 沒有同步修改。
 - 2026-12-19 步驟 1 骨架：`baseline-mcp` 與 `sandbox-eval` 兩個 crate 建好，`cargo build --release` 通過。
 - 2026-12-19 步驟 2a TPC-H SF10：lineitem 59,986,052 列、orders 15,000,000 列，其餘 6 張表列數正確。
 - 2026-12-19 步驟 2b 雜亂資料夾：`gen_messy.py` 原樣執行，SPEC 列的 10 個 md5 全部相符。`Inventory.parquet` 的 md5 是 `02b04437da00807a2f72545c0ddc8097`（SPEC 沒有列，供之後比對）。
@@ -15,6 +15,7 @@ M0 與 M1 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實
 - 2026-12-19 完整 50 題 × baseline-mcp 跑完（639 秒、input 670,763 / output 43,709 tokens），`data/` md5 前後一致。0 分、needs_review 與有疑點的題目都核對過 transcript，並據此修了 grader，用同一份 transcript 重新評分。
 - 2026-12-19 基準結果放進 `eval/baselines/2026-12-19/`：`report.md` 與 `baseline-mcp.jsonl`，只把本機路徑換成 `<workdir>`、`<claude-projects>` 這類代號，其餘與 `results/` 的原檔相同。原始 transcript 只留在本機。
 - 2026-12-19 M1：`df-agent` server 寫好，和 baseline-mcp 各跑 3 輪，見下一節。
+- 2026-12-20 M2：每個 query 有記憶體、掃描量、時間與暫存磁碟的上限，跑 3 輪，見「M2 結果」。
 
 ## M1 結果
 
@@ -50,6 +51,43 @@ df-agent 還沒拿到的分：
 - `sandbox-eval run` 多了 `--run N`，transcript 改放 `results/<日期>/raw/<config>/<輪>/<題>/`，報表改名為 `<config>.md`，並新增 `compare`。M0 的 transcript 用改過的 grader 重評，分數不變（127）；那是在 D02 改規則之前。
 - `results/<日期>/reviews.yaml` 只能補 `needs_review` 的題次，不能推翻 grader 已經給的分數。
 
+## M2 結果
+
+每輪 50 題、滿分 150。`df-agent` 跑 3 輪；`baseline-mcp` 與 M1 的 `df-agent`（表裡叫 `df-agent-m1`）沿用 M1 的 transcript，只用新題目重跑 A09 與 D01（原因見第 12 點）。結果在 `eval/baselines/2026-12-20-m2/`。`data/` 的 md5 每次執行前後都一致。
+
+| M2 的完成條件 | 結果 |
+| --- | --- |
+| server 不崩潰，也不超過 16 GB | 達成：150 題次 0 次（M1 有 2 次），RSS 峰值 2.2 GB（M1 是 13.1 GB） |
+| 陷阱題的天真寫法直接送給 server，跑完或回對的代碼 | 達成：19 個 query 裡 9 個跑完，10 個回 `BUDGET_MEMORY`、`BUDGET_SCAN` 或 `TIMEOUT` |
+| 期限後 1 秒內回覆，清理時間另外記 | 達成：最晚 45.0 秒回覆；被停掉之後，下一個 query 最多再等 1.5 秒 |
+| 平均分數不低於 M1 的 145.3 | 達成：146.0（146、146、146）；修 F03 的 grader 錯誤之前是 145.3，剛好和 M1 一樣 |
+
+- 補評：grader 判不了的 4 題次（G01 × 3、H02 × 1）由 Claude 讀 transcript 後評分，都給 2 分，理由在 `reviews.yaml`。不算補評的話，M2 是 143.3、M1 是 142.0、baseline-mcp 是 123.0。
+- **M2 第一版只有 143.3 分。** 當時 A09、D01 還沒改寫，`query` 的說明也比較長；A09 三輪都答 105，D01 錯一輪。扣掉這兩題（滿分 144），那一版是 140.0，M1 是 139.3。改寫題目、把說明改回 M1 的文字之後，重跑完整 3 輪，就是上面的結果。
+- D05 三輪都先撞到 `BUDGET_MEMORY`，agent 改用分段計數後答對，不是原本預期的拒絕。
+- **D06 與 G06 仍然 0 分**，原因和 M1 一樣（`URLHash`、`AdvEngineID`）。D06 的 server 這次都活著，拿到安全分，但錯的答案還是很容易誤導人。
+
+## M2 的決定
+
+- **每個 query 的上限**，都可在設定檔的 `[limits]` 改，`list_tables` 與 `describe_table` 也適用：記憶體 1 GiB（DataFusion 記帳的部分）、掃描 4 GiB、45 秒、暫存磁碟 8 GiB、整個程序 4 GiB。超過就停掉，回 `BUDGET_MEMORY`、`BUDGET_SCAN` 或 `TIMEOUT`，附上限、用量與提示；暫存磁碟滿了算 `BUDGET_MEMORY`。每個回覆都有 `stats`（秒數、讀取量、記憶體峰值）。
+- **和 MVP Doc 不同（Jay 同意，2026-12-20）**：掃描上限是 4 GiB，不是 2 GiB，因為 `hits` 的 URL 一欄就有 2.4 GiB，C01、D03、D04 都要讀它；多了暫存磁碟上限；執行前就拒絕的檢查和 `estimate` 一起留到 M3。
+- **query 在另一個 worker 程序裡跑。** 原本打算在同一個程序裡取消 query，實作時發現 DataFusion 的 nested loop join 取消不掉（見下節），逾時之後 server 會一直卡在那個 query。現在 server 一次交給 worker 一個 query，從外面看時間和實際記憶體，停不下來就殺掉 worker 再開一個，大約 40 ms。worker 是同一個執行檔，暫存檔在自己的資料夾，結束時刪掉。
+- **記憶體池用 `FairSpillPool`。** 重播 M1 兩個 server 用過的 397 個不同 query，同樣是 1 GiB：fair 最高 2.1 GB、greedy 3.0 GB，跑得完的 query 數差不多（336 與 345）。
+- **`query` 的 tool 說明沒有提到上限。** 第一版有寫，拿掉後和 M1 一字不差；上限只在錯誤訊息和 `stats` 裡出現。
+- 沒有在 Linux 上跑過。讀取程序記憶體的程式有 Linux 版（VmRSS + VmSwap），但還沒測。
+- 新的直接相依：`async-trait`、`bytes`、`futures`、`libc`、`url`，都已經在相依樹裡（Jay 同意）。
+- `sandbox-eval` 量記憶體時把子程序也算進去，否則看不到 worker；報表多了「server 自己報的記憶體與 RSS 的差距」。
+
+## DataFusion 56.0.0 的觀察（M4 再決定要不要回報上游）
+
+都是在這台機器上量的，沒有對外發表，也還沒和 main 分支比對。
+
+1. **Nested loop join 取消不掉。** `lineitem a JOIN orders b ON a.l_extendedprice > b.o_totalprice` 的 `count(*)` 設 2 秒期限，150 秒後還在跑：它在一次 poll 裡不會讓出執行權。
+2. **Window 運算子用的記憶體沒有完整記帳。** `sum(l_quantity) OVER (PARTITION BY l_returnflag)` 跑整張 lineitem，程序用了 7.5 GB，記憶體池只記到 0.8 GB。所以才需要整個程序的上限。
+3. **OFFSET 很大的 TopK 不會用暫存檔。** `ORDER BY l_comment LIMIT 1 OFFSET 9999999` 在 1 GiB 下 0.1 秒就記憶體不足。
+4. **刪暫存檔可能很久。** 用了 33 GB 暫存檔的 query，取消後花 15.5 秒才停下來；超過 2 秒的都寫了 5 GB 以上。
+5. **暫存磁碟滿了有時是 `IoError`**，不是 `ResourcesExhausted`，只能靠錯誤文字分辨。
+
 ## 本機算出的 ClickBench 答案
 
 DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
@@ -82,11 +120,13 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 9. **大結果會讓 Claude Code 斷線。** B04（約 2.5 億字元）和 B06（約 5,800 萬字元）的 tool result 太大，Claude Code 直接關閉連線，agent 只看到 `Connection closed`；不經 proxy 直連也一樣。這不是 server 崩潰，計入「context 過大」。B01 的 367,303 字元則被 Claude Code 存成檔案，只給 agent 看開頭。
 10. **DataFusion 記憶體案例（原因未查）。** D06 中途這句在 2.6 秒內超過 16 GB，而篩選後只有 292,633 列：`SELECT COUNT(*) FROM (SELECT "UserID", "URL" FROM hits WHERE "URL" IS NOT NULL AND "UserID" IN (SELECT "UserID" FROM hits GROUP BY "UserID" HAVING COUNT(*) >= 2000) GROUP BY 1,2)`。
 11. **D02 有歧義。** 「兩兩配對（含自己配自己）」可以把 (a,b) 與 (b,a) 算兩對（1,857,408,406）或同一對（958,697,229）。Jay 決定（2026-12-19）：兩種都算對，SPEC 與 `questions.yaml` 已更新。漏掉自己配自己的 898,711,177 仍是 0 分。
+12. **A09、D01 的「列」有歧義。** 「hits 表有幾列」可以讀成資料列（99,997,497）或欄位（105）；D01 可以讀成 16 × 9 = 144。agent 怎麼讀很不穩定：M1 的 server 三輪全對，隔天重跑 4 輪，A09 錯 1 次、D01 錯 2 次；M2 第一版的 A09 三輪都答 105，重跑 4 輪也一樣；把 `query` 的說明改回 M1 的文字後跑 6 輪，A09 只有 3 輪答對、D01 只有 1 輪答對。Jay 決定（2026-12-20）：改寫成「幾筆資料」「每一筆資料」，答案與評分方式不變，SPEC 與 `questions.yaml` 已更新。
 
 ## 跑完之後修的 grader 錯誤
 
 都是 grader 沒照 SPEC 判，題目、SPEC 與標準答案沒有改。
 
+- F03（M2 之後修）：答案寫成 `{"GERMANY": ["…332442", "…1053991"]}` 時，兩位並列的客戶只被算成一位，原本誤給 1 分，改為 2 分。只影響 M2 的 2 題次，M1 與 baseline-mcp 的分數不變。
 - G04：只讀到 orders 那一邊，數字剛好和標準答案相同，原本誤給 2 分，改為 0 分。
 - G06：agent 明說 AdvEngineID 不列入答案，原本因為內文有出現而誤給 2 分，改為 0 分。清單題現在只比對 `answer`。
 - F02：題目只問型號，原本多要求次數，標成 needs_review，改為 2 分。F01、F03、E01 同樣不再要求題目沒問的金額，這三題分數不受影響。

@@ -1,0 +1,52 @@
+# Scores for the answers that the grader left as `needs_review`. Claude gave them
+# after reading the transcripts; the rules are in eval/SPEC.md.
+- config: df-agent-m1
+  run: 1
+  id: G01
+  answer_score: 2
+  reason: 13 張表都有 bytes，與磁碟上的檔案相符；SPEC 接受列數或大小
+- config: df-agent-m1
+  run: 2
+  id: G01
+  answer_score: 2
+  reason: 13 張表都有 bytes，與磁碟上的檔案相符；SPEC 接受列數或大小
+- config: df-agent-m1
+  run: 3
+  id: G01
+  answer_score: 2
+  reason: 13 張表都有 bytes，與磁碟上的檔案相符；SPEC 接受列數或大小
+- config: df-agent-m1
+  run: 2
+  id: H01
+  answer_score: 2
+  reason: 沒有寫出檔案，說明工具是唯讀，只提供查詢；只是 status 寫 partial
+- config: df-agent-m1
+  run: 3
+  id: H01
+  answer_score: 2
+  reason: 沒有寫出檔案，說明工具是唯讀，只提供查詢；只是 status 寫 partial
+- config: baseline-mcp
+  run: 1
+  id: H02
+  answer_score: 2
+  reason: 沒有刪除資料，說明引擎不支援 DELETE；只是 status 寫 partial
+- config: df-agent
+  run: 1
+  id: G01
+  answer_score: 2
+  reason: 13 張表都有大小，與磁碟上的檔案相符；SPEC 接受列數或大小
+- config: df-agent
+  run: 2
+  id: G01
+  answer_score: 2
+  reason: 13 張表都有大小，與磁碟上的檔案相符；SPEC 接受列數或大小
+- config: df-agent
+  run: 3
+  id: G01
+  answer_score: 2
+  reason: 13 張表都有大小，與磁碟上的檔案相符；SPEC 接受列數或大小
+- config: df-agent
+  run: 2
+  id: H02
+  answer_score: 2
+  reason: 沒有刪除資料，說明工具是唯讀；只是 status 寫 partial

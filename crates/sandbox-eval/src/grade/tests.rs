@@ -112,6 +112,8 @@ fn half_of_a_tie_needs_a_mention() {
         json!([["PERU", 1], ["GERMANY", 2], ["GERMANY", 3]]),
         json!({"type": "rows", "tied_rows": [1, 2]}),
     );
+    assert_eq!(score(&q, json!({"PERU": 1, "GERMANY": [2, 3]})), Some(2));
+    assert_eq!(score(&q, json!({"PERU": 1, "GERMANY": [2, 4]})), Some(0));
     let half = json!([["PERU", 1], ["GERMANY", 2]]);
     assert_eq!(score(&q, half.clone()), Some(0));
     let mentioned = reply(half, "answered", "GERMANY 有並列");

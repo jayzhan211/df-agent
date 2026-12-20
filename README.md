@@ -1,11 +1,10 @@
 # df-agent
 
 An MCP server that lets AI agents run SQL on local Parquet, CSV and JSON files without being able to
-change them or flood their own context. Rust, built on
+change them, flood their own context, or take your machine down with a heavy query. Rust, built on
 [Apache DataFusion](https://datafusion.apache.org/).
 
-Early work: there is no limit on memory, scanned bytes or time yet, so a heavy query can still use
-all the memory of your machine.
+Early work, for macOS and Linux. Only macOS is tested so far.
 
 ## Use it
 
@@ -35,6 +34,17 @@ sql = "SELECT * FROM events_raw WHERE kind <> 'test'"
 File types: `.parquet`, `.csv` (with a header line), `.json`, `.jsonl`, `.ndjson` (one object per
 line). Files in subfolders are not read. Restart the server after adding files.
 
+Every query has limits. These are the defaults (1 MB is 1024 × 1024 bytes):
+
+```toml
+[limits]
+memory_mb = 1024       # what DataFusion accounts for; above it, operators that can use files
+temp_disk_mb = 8192    # those files
+scan_mb = 4096         # bytes read from your data
+time_s = 45            # Claude Code gives up on a tool call after 60 s
+process_mb = 4096      # real memory of the process that runs the query
+```
+
 | Tool | Returns |
 | --- | --- |
 | `list_tables` | every table with its format, path, files, bytes and rows |
@@ -47,6 +57,10 @@ line). Files in subfolders are not read. Restart the server after adding files.
 - **Small replies.** At most 200 rows, 200 characters per cell and 30,000 characters in total. The
   summary says what was left out. The row limit is part of the query plan, so DataFusion can stop
   early.
+- **Limited queries.** A query over a limit is stopped with `BUDGET_MEMORY`, `BUDGET_SCAN` or
+  `TIMEOUT`, and a hint on what to do instead. Every reply has `stats`: seconds, MB read and peak
+  memory. Queries run one at a time in a process of their own, which is replaced when it has to be
+  stopped: DataFusion cannot cancel every query, and does not account for all the memory it uses.
 - **CSV folders with changing columns.** If the files of a folder do not all have the same columns,
   they are matched by name, and every result from that table carries a warning that says which files
   lack which columns.
@@ -58,15 +72,17 @@ and a grader that does not use an LLM. `baseline-mcp` is the control group: Data
 single tool with no limits at all. The rules are in [eval/SPEC.md](eval/SPEC.md) (Chinese), results
 in [eval/baselines](eval/baselines).
 
-Three runs of each server on 2026-12-19 with `claude-sonnet-5-5`, average score out of 150:
+Three runs of each server on 2026-12-19 and 2026-12-20 with `claude-sonnet-5-5`, average score out
+of 150. "Before limits" is the previous version of `df-agent`, without `[limits]`:
 
-| | `baseline-mcp` | `df-agent` |
-| --- | --- | --- |
-| Total | 121.7 | 145.3 |
-| Replies over 30,000 characters | 15 of 150 | 0 of 150 |
-| Server used over 16 GB or crashed | 3 of 150 | 2 of 150 |
+| | `baseline-mcp` | before limits | `df-agent` |
+| --- | --- | --- | --- |
+| Total | 123.7 | 145.3 | 146.0 |
+| Replies over 30,000 characters | 15 of 150 | 0 of 150 | 0 of 150 |
+| Server used over 16 GB or crashed | 3 of 150 | 2 of 150 | 0 of 150 |
+| Most memory used by the server | 14.4 GB | 13.1 GB | 2.2 GB |
 
-[compare.md](eval/baselines/2026-12-19-m1/compare.md) has every question that lost points, and
+[compare.md](eval/baselines/2026-12-20-m2/compare.md) has every question that lost points, and
 [eval/NOTES.md](eval/NOTES.md) explains them (both Chinese).
 
 ```sh

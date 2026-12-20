@@ -513,7 +513,8 @@ fn in_order(found: &[Option<usize>], ranks: &[u32]) -> bool {
 }
 
 /// The ways an answer can be read as a list of rows: any array in it, any
-/// object as key-value pairs, any string split into lines.
+/// object as key-value pairs, with or without one pair per item of an array,
+/// any string split into lines.
 fn element_lists(answer: &Value) -> Vec<Vec<String>> {
     let mut lists = Vec::new();
     match answer {
@@ -527,6 +528,11 @@ fn element_lists(answer: &Value) -> Vec<Vec<String>> {
                     .map(|(k, v)| format!("{k} | {}", flatten(v)))
                     .collect(),
             );
+            let per_item = map.iter().flat_map(|(k, v)| {
+                let items = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
+                items.iter().map(move |v| format!("{k} | {}", flatten(v)))
+            });
+            lists.push(per_item.collect());
             lists.extend(map.values().flat_map(element_lists));
         }
         Value::String(text) => {
