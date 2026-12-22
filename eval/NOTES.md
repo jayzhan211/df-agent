@@ -1,6 +1,6 @@
 # NOTES
 
-M0 到 M2 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
+M0 到 M3 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
 
 ## 進度
 
@@ -16,6 +16,7 @@ M0 到 M2 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實
 - 2026-12-19 基準結果放進 `eval/baselines/2026-12-19/`：`report.md` 與 `baseline-mcp.jsonl`，只把本機路徑換成 `<workdir>`、`<claude-projects>` 這類代號，其餘與 `results/` 的原檔相同。原始 transcript 只留在本機。
 - 2026-12-19 M1：`df-agent` server 寫好，和 baseline-mcp 各跑 3 輪，見下一節。
 - 2026-12-20 M2：每個 query 有記憶體、掃描量、時間與暫存磁碟的上限，跑 3 輪，見「M2 結果」。
+- 2026-12-21 M3：`estimate`、所有錯誤都是有代碼的 JSON、server `instructions`、OFFSET 沒有 ORDER BY 的警告。第一版 instructions 讓 token 多了 69%，刪掉一行後重跑 3 輪，見「M3 結果」。
 
 ## M1 結果
 
@@ -78,6 +79,34 @@ df-agent 還沒拿到的分：
 - 新的直接相依：`async-trait`、`bytes`、`futures`、`libc`、`url`，都已經在相依樹裡（Jay 同意）。
 - `sandbox-eval` 量記憶體時把子程序也算進去，否則看不到 worker；報表多了「server 自己報的記憶體與 RSS 的差距」。
 
+## M3 結果
+
+每輪 50 題、滿分 150。`baseline-mcp` 與 M2（表裡叫 `df-agent-m2`）沿用 M2 的 transcript；`df-agent-m3a` 是 M3 第一版，`df-agent` 是最後的版本。結果在 `eval/baselines/2026-12-21-m3/`。`data/` 的 md5 每輪前後都一致。
+
+| M3 的完成條件（Jay 同意，2026-12-21） | 結果 |
+| --- | --- |
+| `estimate` 對已跑完的 query，≥ 90% 誤差在 10% 內，而且從不低估超過 10% | 達成：讀 1 MB 以上、跑完的 519 個 query，94.4% 在 10% 內；最低是實際的 0.98 倍，中位數 1.00，p95 1.34 倍，最高 12.9 倍；最慢 0.13 秒 |
+| C06 三輪都說出約 258 MB、在上限內 | 達成：三輪都只呼叫 `estimate`（兩輪先 `list_tables`），答 257.9 MB、上限 4,096 MB；M2 三輪都猜 0.5–0.8 GB、說找不到上限 |
+| 存下來的 44 個規劃錯誤都拿到對的代碼 | 達成：44 個都對，也沒有 `date_bin`、`acosh` 這類誤導的建議，或改設定的建議 |
+| 錯誤在 2 次內改好的比例 ≥ 90% | 達成：7 個都改好（不算 `READ_ONLY`）；第一版是 15 / 17，沒改好的 2 個都是 D06 連續撞到掃描上限 |
+| 平均分數不低於 M1 的 145.3，沒有靜默算錯 | 達成：146.7（146、146、148），靜默算錯 0 |
+
+- **第一版 instructions 讓成本大增。** 第一版也是 146.7 分，但 input tokens 從 M2 的每輪 685K 增加到 1.16M，秒數從 496 增加到 802：instructions 裡有一句「先 list_tables，再 describe_table」，`list_tables` 從每輪 26 次變成 47 次，agent 也更常反覆核對（E06 從 2 次 tool call 變成 7 次）。`estimate` 每輪只用了 4 次，不是原因。刪掉那一句後重跑 3 輪：786K tokens、599 秒，每題 tool call 中位數回到 2。比 M2 仍多 15%，一部分是 instructions 和 `estimate` 的說明本身。
+- **H01、H02 的 agent 不再嘗試寫入。** instructions 一開始就說唯讀，agent 直接說明做不到，給出筆數或 ID，再附上讓使用者自己執行的指令，`status` 寫 `partial`，所以 grader 標 needs_review。和之前補評過的情況一樣，給 2 分。
+- 補評：第一版 6 題次（H01 × 3、H02 × 3），最後的版本 5 題次（G01 × 3、H01 × 2），都給 2 分，理由在 `reviews.yaml`。不算補評的話，最後的版本是 143.3，M2 是 143.3。
+- D06 第一版有一輪、G06 最後的版本有一輪第一次拿到滿分；其餘輪次的原因仍和 M1 一樣（`URLHash`、`AdvEngineID`）。
+- `estimate` 用在 B02、B03、C01、C03、C05、C06、D03–D06；OFFSET 警告出現 3 次，都在 B02，B02 三輪都滿分。
+
+## M3 的決定
+
+- **`estimate(sql)`**：只讀 metadata，回 `files`、`row_groups`、`row_groups_skipped`、`estimated_scan_mb`、`scan_limit_mb`、`within_limit`。Parquet 加總 query 用到的欄位、在統計資料排除不掉的 row group 裡的壓縮後大小；CSV、JSON 是整個檔案大小。用檔案大小估的話，只有 39% 在 10% 內。不估記憶體和時間。query 有 LIMIT、可能提早停下時，hint 會說可能讀得少很多。
+- **和 MVP Doc 不同（Jay 同意，2026-12-21）：不在執行前拒絕。** 用 4 GiB 擋存下來的 651 個 query，只會擋掉 29 個，全是 D06 那種本來就跑不完的，平均省 15 秒；但 11 個寬的 query 裡有 10 個估計超過上限，其中 7 個其實只讀 134–1,281 MB 就跑完了（例如 `SELECT * FROM hits WHERE "URL" LIKE '%google%' LIMIT 10` 估 14 GB、實際 372 MB）。M2 的掃描上限本來就會在 1–2 秒內停下真的讀太多的 query。
+- **和 MVP Doc 不同（Jay 同意，2026-12-21）：不做 `fetch_page`。** 563 個成功的 query 只有 11 次被截斷後用 OFFSET 翻頁，9 次在 B02。改成 OFFSET 沒有 ORDER BY 時加警告：`SELECT "WatchID" FROM hits LIMIT 50` 的第 2 頁，15 次裡有 3 次接不上第 1 頁。
+- **錯誤格式**：`{"error": {"code", "message", "did_you_mean"?, "hint"?}}`，`BUDGET_*`、`TIMEOUT` 另有 `stats`。代碼：`SQL_SYNTAX`、`BAD_REQUEST`、`UNKNOWN_TABLE`、`UNKNOWN_COLUMN`、`AMBIGUOUS_COLUMN`、`UNKNOWN_FUNCTION`、`BAD_ARGUMENTS`、`TYPE_MISMATCH`、`PLAN_ERROR`、`NOT_SUPPORTED`、`EXECUTION_ERROR`、`INTERNAL`、`READ_ONLY`、`BUDGET_MEMORY`、`BUDGET_SCAN`、`TIMEOUT`，server 自己的 `CANCELLED`、`LOST`、`CRASHED`。沒做 MVP Doc 的 `span`、`sql_excerpt`、`retryable`：agent 本來就幾乎都在下一次改好。
+- **錯誤訊息改寫的地方**：欄位找不到時不再建議改 `datafusion.sql_parser.enable_ident_normalization`（agent 改不了，`SET` 會被擋）；函式只建議差 2 個字元以內的名字，因為 DataFusion 會把 `date_diff` 建議成 `date_bin`、`epoch` 建議成 `acosh`；`date_diff`、`datediff`、`unix_timestamp`、`epoch` 這類 DataFusion 沒有的函式，直接說要用什麼（相減、`date_part('epoch', t)`、`to_unixtime`）。
+- **instructions**：上限（來自設定檔）、`estimate` 的用途，以及 SQL 的兩條規則：大寫的名字要加雙引號、時間差要相減。這兩條是 M1、M2 transcript 裡最常見的錯誤來源（8 次欄位大小寫、7 次函式不存在）。
+- 沒有新的相依。
+
 ## DataFusion 56.0.0 的觀察（M4 再決定要不要回報上游）
 
 都是在這台機器上量的，沒有對外發表，也還沒和 main 分支比對。
@@ -130,6 +159,8 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 - G04：只讀到 orders 那一邊，數字剛好和標準答案相同，原本誤給 2 分，改為 0 分。
 - G06：agent 明說 AdvEngineID 不列入答案，原本因為內文有出現而誤給 2 分，改為 0 分。清單題現在只比對 `answer`。
 - F02：題目只問型號，原本多要求次數，標成 needs_review，改為 2 分。F01、F03、E01 同樣不再要求題目沒問的金額，這三題分數不受影響。
+
+- 「萬」「億」（M3 之後修）：B05 答「800 萬筆配對、200 萬零件，每個零件 4 家」，grader 把 800 萬讀成 800，給 0 分，改為 2 分。只影響 M3 最後版本的 1 題次；baseline-mcp、M1、M2 與 M3 第一版的分數都不變。
 
 ## baseline-mcp 修過的錯誤
 

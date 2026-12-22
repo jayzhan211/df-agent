@@ -593,7 +593,7 @@ fn matches(expected: f64, found: f64, percent: bool) -> bool {
     }
 }
 
-/// Every number written in `text`: `1,234.5`, `-$999.99`, `−3`, `1.2e13`.
+/// Every number written in `text`: `1,234.5`, `-$999.99`, `−3`, `1.2e13`, `800 萬`.
 fn numbers(text: &str) -> Vec<f64> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
@@ -636,7 +636,16 @@ fn numbers(text: &str) -> Vec<f64> {
         let negative = matches!(before(sign_at), Some('-' | '−'))
             // `1998-01` is not a negative number.
             && !before(sign_at + 1).is_some_and(char::is_alphanumeric);
+        // `800 萬` is 8,000,000.
+        let unit = |c: Option<&char>| match c {
+            Some('萬' | '万') => Some(1e4),
+            Some('億' | '亿') => Some(1e8),
+            _ => None,
+        };
+        let space = (chars.get(i) == Some(&' ')) as usize;
+        let multiplier = unit(chars.get(i + space));
         if let Ok(value) = literal.parse::<f64>() {
+            let value = value * multiplier.unwrap_or(1.0);
             found.push(if negative { -value } else { value });
         }
     }

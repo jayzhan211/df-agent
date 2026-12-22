@@ -41,6 +41,7 @@ fn reads_numbers() {
     );
     assert_eq!(numbers("1998-01: 12,34"), [1998.0, 1.0, 12.0, 34.0]);
     assert_eq!(numbers("Customer#000083635"), [83635.0]);
+    assert_eq!(numbers("800 萬筆、200万、1.5億"), [8e6, 2e6, 1.5e8]);
 }
 
 #[test]

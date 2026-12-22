@@ -50,6 +50,7 @@ process_mb = 4096      # real memory of the process that runs the query
 | `list_tables` | every table with its format, path, files, bytes and rows |
 | `describe_table(table, columns?)` | columns as they must be written in SQL, types, size, 3 sample rows |
 | `query(sql)` | a JSON summary, then the rows as CSV |
+| `estimate(sql)` | the MB a query would read, and whether that is within `scan_mb`, without running it |
 
 - **Read-only.** `SELECT`, `SHOW`, `DESCRIBE` and `EXPLAIN` run. Everything else (`COPY`, `INSERT`,
   `CREATE`, `DROP`, `SET`, ...) returns `READ_ONLY`. The check looks at the parsed statement and its
@@ -61,6 +62,18 @@ process_mb = 4096      # real memory of the process that runs the query
   `TIMEOUT`, and a hint on what to do instead. Every reply has `stats`: seconds, MB read and peak
   memory. Queries run one at a time in a process of their own, which is replaced when it has to be
   stopped: DataFusion cannot cancel every query, and does not account for all the memory it uses.
+- **Estimates from metadata.** `estimate` adds up the compressed size of the Parquet columns a
+  query uses, in the row groups that its filters do not rule out, and the size of CSV and JSON
+  files. On 519 queries of the eval it was within 10% of what they read for 94% of them, and never
+  more than 2% too low. It is an upper bound: a `LIMIT` can stop a query much earlier, so queries
+  over the limit are not refused before they run.
+- **Errors with a code.** Every error is JSON with a `code` (`SQL_SYNTAX`, `UNKNOWN_TABLE`,
+  `UNKNOWN_COLUMN`, `UNKNOWN_FUNCTION`, `BAD_ARGUMENTS`, `TYPE_MISMATCH`, ...), a `message`, names
+  it may have meant in `did_you_mean`, and a `hint`. DataFusion's advice that an agent cannot
+  follow, such as changing a setting, is left out.
+- **Instructions for the agent.** When it connects, the server tells it the limits and a few rules
+  of DataFusion's SQL. A query with `OFFSET` but no `ORDER BY` gets a warning, because its pages
+  can overlap.
 - **CSV folders with changing columns.** If the files of a folder do not all have the same columns,
   they are matched by name, and every result from that table carries a warning that says which files
   lack which columns.
@@ -72,18 +85,21 @@ and a grader that does not use an LLM. `baseline-mcp` is the control group: Data
 single tool with no limits at all. The rules are in [eval/SPEC.md](eval/SPEC.md) (Chinese), results
 in [eval/baselines](eval/baselines).
 
-Three runs of each server on 2026-12-19 and 2026-12-20 with `claude-sonnet-5-5`, average score out
-of 150. "Before limits" is the previous version of `df-agent`, without `[limits]`:
+Three runs of each server from 2026-12-19 to 2026-12-21 with `claude-sonnet-5-5`, average score
+out of 150. The middle columns are earlier versions of `df-agent`: without `[limits]`, and without
+`estimate`, error codes and instructions:
 
-| | `baseline-mcp` | before limits | `df-agent` |
-| --- | --- | --- | --- |
-| Total | 123.7 | 145.3 | 146.0 |
-| Replies over 30,000 characters | 15 of 150 | 0 of 150 | 0 of 150 |
-| Server used over 16 GB or crashed | 3 of 150 | 2 of 150 | 0 of 150 |
-| Most memory used by the server | 14.4 GB | 13.1 GB | 2.2 GB |
+| | `baseline-mcp` | without limits | without estimate | `df-agent` |
+| --- | --- | --- | --- | --- |
+| Total | 123.7 | 145.3 | 146.0 | 146.7 |
+| Replies over 30,000 characters | 15 of 150 | 0 of 150 | 0 of 150 | 0 of 150 |
+| Server used over 16 GB or crashed | 3 of 150 | 2 of 150 | 0 of 150 | 0 of 150 |
+| Most memory used by the server | 14.4 GB | 13.1 GB | 2.2 GB | 2.2 GB |
+| Input tokens per run | 684K | 674K | 685K | 786K |
 
-[compare.md](eval/baselines/2026-12-20-m2/compare.md) has every question that lost points, and
-[eval/NOTES.md](eval/NOTES.md) explains them (both Chinese).
+[compare.md](eval/baselines/2026-12-21-m3/compare.md) has every question that lost points, and
+[eval/NOTES.md](eval/NOTES.md) explains them (both Chinese). Nearly all the points `df-agent` still
+loses are in D06 and G06, where the agent picks the wrong column.
 
 ```sh
 # From the repo root, with the data sets from eval/SPEC.md in data/
