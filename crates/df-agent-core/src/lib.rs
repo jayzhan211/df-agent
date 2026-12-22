@@ -2,10 +2,12 @@
 //!
 //! Every reply is small enough for an agent's context, and nothing that an
 //! agent sends can change data. Every query has a limit on memory, bytes read,
-//! time and temporary disk space.
+//! time and temporary disk space. Errors are JSON with a code.
 
+mod agent_error;
 mod budget;
 mod config;
+mod estimate;
 mod metered;
 mod output;
 mod read_only;
@@ -20,11 +22,12 @@ use std::sync::{Arc, Mutex};
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::TableReference;
 use datafusion::common::stats::Precision;
+use datafusion::common::tree_node::TreeNode;
 use datafusion::common::utils::quote_identifier;
 use datafusion::datasource::physical_plan::FileScanConfig;
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::error::DataFusionError;
-use datafusion::logical_expr::LogicalPlan;
+use datafusion::logical_expr::{LogicalPlan, SkipType};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
@@ -35,6 +38,7 @@ use budget::Usage;
 use output::to_csv;
 use tables::TableInfo;
 
+pub use agent_error::AgentError;
 pub use budget::OverBudget;
 pub use config::{Config, Limits};
 
@@ -51,6 +55,12 @@ const SUMMARY_CHARS: usize = 1_000;
 /// With more columns, leave out the sample rows and ask to pick columns.
 const WIDE_COLUMNS: usize = 30;
 const SAMPLE_ROWS: usize = 3;
+const MB: u64 = 1 << 20;
+
+/// Pages of a result in no fixed order can overlap: in the eval, page 2 of
+/// `SELECT "WatchID" FROM hits` did not continue page 1 in 3 of 15 tries.
+const PAGING_WARNING: &str = "OFFSET without ORDER BY: the rows come in no fixed order, so \
+     another page can repeat rows or miss some. ORDER BY columns that make every row unique.";
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -60,6 +70,8 @@ pub enum Error {
     ReadOnly,
     /// The query hit one of its limits.
     OverBudget(Box<OverBudget>),
+    /// A mistake in the request, as the agent gets it.
+    Agent(Box<AgentError>),
     DataFusion(DataFusionError),
     Other(String),
 }
@@ -67,16 +79,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::ReadOnly => {
-                let error = json!({"error": {
-                    "code": "READ_ONLY",
-                    "message": "This server only reads data. The statement was not run and nothing was changed.",
-                    "hint": "Only SELECT, SHOW, DESCRIBE and EXPLAIN work. There is no way to write, \
-                             export, change or delete files or tables here, so tell the user that.",
-                }});
-                write!(f, "{error}")
-            }
+            Error::ReadOnly => write!(f, "{}", AgentError::read_only()),
             Error::OverBudget(e) => write!(f, "{e}"),
+            Error::Agent(e) => write!(f, "{e}"),
             Error::DataFusion(e) => write!(f, "{e}"),
             Error::Other(message) => write!(f, "{message}"),
         }
@@ -103,11 +108,22 @@ impl From<std::io::Error> for Error {
     }
 }
 
+impl From<AgentError> for Error {
+    fn from(e: AgentError) -> Self {
+        Error::Agent(Box::new(e))
+    }
+}
+
 impl Error {
-    /// The text for the agent, within [`MAX_REPLY_CHARS`].
+    /// The JSON for the agent, within [`MAX_REPLY_CHARS`].
     pub fn to_reply(&self) -> String {
+        let text = match self {
+            Error::ReadOnly | Error::OverBudget(_) | Error::Agent(_) => self.to_string(),
+            Error::DataFusion(e) => AgentError::from_datafusion(e, &Default::default()).to_string(),
+            Error::Other(message) => AgentError::internal(message).to_string(),
+        };
         // Leaves room for the note about what was cut.
-        output::cut(self.to_string(), MAX_REPLY_CHARS - 100).0
+        output::cut(text, MAX_REPLY_CHARS - 100).0
     }
 }
 
@@ -175,6 +191,15 @@ impl Sandbox {
             .await
     }
 
+    /// How much the query would read, and whether that is within the limit,
+    /// without running it. A summary as JSON.
+    pub async fn estimate(&self, sql: &str) -> Result<Vec<String>> {
+        let statement = read_only::parse(sql)?;
+        let limit = self.limits.scan_mb;
+        self.run(async |ctx| self.tables.estimate(ctx, statement, limit).await)
+            .await
+    }
+
     /// What the running query has used so far.
     pub fn stats(&self) -> Option<Value> {
         let usage = self.usage.lock().expect("no panic while locked");
@@ -196,8 +221,27 @@ impl Sandbox {
         self.set_usage(None);
         match reply {
             Ok(reply) => Ok(reply.into_blocks(usage.stats())),
-            Err(e) => Err(usage.explain(e)),
+            Err(e) => Err(self.explain(usage.explain(e))),
         }
+    }
+
+    /// An error of DataFusion as the agent gets it, with the names that the
+    /// session knows to suggest from.
+    fn explain(&self, error: Error) -> Error {
+        let Error::DataFusion(error) = error else {
+            return error;
+        };
+        let state = self.tables.ctx.state();
+        let functions = state.scalar_functions().keys();
+        let functions = functions.chain(state.aggregate_functions().keys());
+        let known = agent_error::Known {
+            tables: self.tables.tables.iter().map(|t| t.name.clone()).collect(),
+            functions: functions
+                .chain(state.window_functions().keys())
+                .cloned()
+                .collect(),
+        };
+        AgentError::from_datafusion(&error, &known).into()
     }
 }
 
@@ -326,12 +370,16 @@ impl Tables {
         })
     }
 
-    async fn query(&self, ctx: &SessionContext, statement: Statement) -> Result<Reply> {
+    /// As `query` runs it.
+    async fn plan(&self, ctx: &SessionContext, statement: Statement) -> Result<Planned> {
         let state = ctx.state();
         let uses = state.resolve_table_references(&statement)?;
-        let warnings = tables::warnings_for(&self.tables, &uses);
+        let mut warnings = tables::warnings_for(&self.tables, &uses);
         let plan = state.statement_to_plan(statement).await?;
         read_only::check_plan(&plan)?;
+        if pages_in_no_order(&plan) {
+            warnings.push(PAGING_WARNING.into());
+        }
 
         let is_plan = matches!(plan, LogicalPlan::Explain(_) | LogicalPlan::Analyze(_));
         // DESCRIBE. Like EXPLAIN it must stay the root of the plan, and it is short.
@@ -342,6 +390,74 @@ impl Tables {
             // of the plan, so that DataFusion can stop early.
             frame = frame.limit(0, Some(MAX_ROWS + 1))?;
         }
+        Ok(Planned {
+            frame,
+            warnings,
+            is_plan,
+            limited,
+        })
+    }
+
+    async fn estimate(
+        &self,
+        ctx: &SessionContext,
+        statement: Statement,
+        limit_mb: u64,
+    ) -> Result<Reply> {
+        let Planned {
+            frame, warnings, ..
+        } = self.plan(ctx, statement).await?;
+        let plan = frame.create_physical_plan().await?;
+        let found = estimate::estimate(&plan, &ctx.runtime_env()).await?;
+        let within = found.bytes <= limit_mb * MB;
+
+        let mut summary = Map::new();
+        summary.insert("files".into(), json!(found.files));
+        if found.row_groups + found.row_groups_skipped > 0 {
+            summary.insert("row_groups".into(), json!(found.row_groups));
+            summary.insert("row_groups_skipped".into(), json!(found.row_groups_skipped));
+        }
+        let mb = found.bytes as f64 / MB as f64;
+        summary.insert(
+            "estimated_scan_mb".into(),
+            json!((mb * 10.0).round() / 10.0),
+        );
+        summary.insert("scan_limit_mb".into(), json!(limit_mb));
+        summary.insert("within_limit".into(), json!(within));
+        let mut hints = vec![
+            "The query was not run. estimated_scan_mb is the most it reads from the files: for \
+             Parquet the columns it uses, in the row groups whose statistics may match its \
+             filters; for CSV and JSON the whole files. Memory and time are not estimated."
+                .to_string(),
+        ];
+        if found.stops_early {
+            hints.push(
+                "It can stop as soon as it has the rows that its LIMIT asks for, or the 200 rows \
+                 that query returns, so it may read much less."
+                    .into(),
+            );
+        }
+        if !within {
+            hints.push(format!(
+                "If it reads more than {limit_mb} MB it is stopped without a result. Read less: \
+                 select fewer columns, or filter on a column that the data is sorted by."
+            ));
+        }
+        Ok(Reply {
+            summary,
+            hints,
+            warnings,
+            blocks: Vec::new(),
+        })
+    }
+
+    async fn query(&self, ctx: &SessionContext, statement: Statement) -> Result<Reply> {
+        let Planned {
+            frame,
+            warnings,
+            is_plan,
+            limited,
+        } = self.plan(ctx, statement).await?;
         let schema = frame.schema().as_arrow().clone();
         let batches = frame.collect().await?;
         let found: usize = batches.iter().map(|b| b.num_rows()).sum();
@@ -410,17 +526,48 @@ impl Tables {
             .iter()
             .find(|t| t.name == name || t.name == parsed.table())
             .ok_or_else(|| {
-                let names: Vec<_> = self
-                    .tables
-                    .iter()
-                    .map(|t| quote_identifier(&t.name))
-                    .collect();
-                Error::Other(format!(
-                    "There is no table {name}. Tables: {}",
-                    names.join(", ")
-                ))
+                let known = agent_error::Known {
+                    tables: self.tables.iter().map(|t| t.name.clone()).collect(),
+                    functions: Vec::new(),
+                };
+                AgentError::unknown_table(name, &known).into()
             })
     }
+}
+
+/// A statement planned as `query` runs it.
+struct Planned {
+    frame: DataFrame,
+    /// For the tables it reads, and for how it reads them.
+    warnings: Vec<String>,
+    /// EXPLAIN: one long cell.
+    is_plan: bool,
+    /// Whether at most `MAX_ROWS + 1` rows are fetched.
+    limited: bool,
+}
+
+/// An OFFSET over rows that are not sorted.
+fn pages_in_no_order(plan: &LogicalPlan) -> bool {
+    fn sorted(plan: &LogicalPlan) -> bool {
+        match plan {
+            LogicalPlan::Sort(_) => true,
+            LogicalPlan::Projection(p) => sorted(&p.input),
+            LogicalPlan::SubqueryAlias(a) => sorted(&a.input),
+            LogicalPlan::Filter(f) => sorted(&f.input),
+            LogicalPlan::Limit(l) => sorted(&l.input),
+            _ => false,
+        }
+    }
+    plan.exists(|node| {
+        Ok(match node {
+            LogicalPlan::Limit(limit) => {
+                let skips = matches!(limit.get_skip_type(), Ok(SkipType::Literal(n)) if n > 0);
+                skips && !sorted(&limit.input)
+            }
+            _ => false,
+        })
+    })
+    .unwrap_or(false)
 }
 
 /// From file metadata, without reading the data.
@@ -465,9 +612,10 @@ fn find_column(schema: &Schema, name: &str) -> Result<usize> {
         .collect();
     match similar[..] {
         [i] => Ok(i),
-        _ => Err(Error::Other(format!(
-            "There is no column {name}. Call describe_table without `columns` to see all of them."
-        ))),
+        _ => {
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            Err(AgentError::unknown_column(name, &names).into())
+        }
     }
 }
 

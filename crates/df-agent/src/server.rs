@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use df_agent_core::{Limits, OverBudget};
+use df_agent_core::{AgentError, Limits, OverBudget};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -68,7 +68,8 @@ impl Server {
             return Err(OverBudget::never_started(&self.limits, stats).to_string());
         };
         if turn.is_none() {
-            *turn = Some(Worker::start(&self.config).await?);
+            let worker = Worker::start(&self.config).await;
+            *turn = Some(worker.map_err(|e| AgentError::internal(e).to_string())?);
         }
         let worker = turn.as_mut().expect("just started");
 
@@ -107,7 +108,9 @@ impl Server {
             Stopped::Memory { used } => {
                 OverBudget::process_memory(&self.limits, Some(used), stats).to_string()
             }
-            Stopped::Cancelled => "The call was cancelled.".into(),
+            Stopped::Cancelled => {
+                AgentError::new("CANCELLED", "The call was cancelled.", None).to_string()
+            }
             Stopped::Died => worker.last_words(&self.limits, stats).await,
         };
         // Takes a moment, which the agent does not have to wait for.
@@ -221,14 +224,15 @@ impl Worker {
     async fn last_words(&mut self, limits: &Limits, stats: Value) -> String {
         use std::os::unix::process::ExitStatusExt;
         let Ok(Ok(status)) = timeout(Duration::from_secs(1), self.child.wait()).await else {
-            return "The query was lost. Send it again.".into();
+            let lost = AgentError::new("LOST", "The query was lost.", Some("Send it again."));
+            return lost.to_string();
         };
         if status.signal() == Some(libc::SIGKILL) {
             return OverBudget::process_memory(limits, None, stats).to_string();
         }
-        format!(
-            "The query crashed the process that it ran in ({status}). The same query will crash \
-             again, so write it in another way. Other queries still work."
-        )
+        let message = format!("The query crashed the process that it ran in ({status}).");
+        let hint = "The same query will crash again, so write it in another way. Other queries \
+                    still work.";
+        AgentError::new("CRASHED", message, Some(hint)).to_string()
     }
 }

@@ -1,5 +1,5 @@
 //! The server as a client sees it: time, memory of the process, calls at the
-//! same time, crashes.
+//! same time, crashes, and what it tells the agent about its limits.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -20,6 +20,8 @@ struct Client {
     stdout: BufReader<ChildStdout>,
     last_id: u64,
     answers: HashMap<u64, Value>,
+    /// The answer to `initialize`.
+    info: Value,
     /// Holds the config, and the temporary files of the server.
     dir: TempDir,
 }
@@ -44,6 +46,7 @@ impl Client {
             server,
             last_id: 0,
             answers: HashMap::new(),
+            info: Value::Null,
             dir,
         };
         let id = client.send(
@@ -53,7 +56,7 @@ impl Client {
                 "clientInfo": {"name": "test", "version": "0"},
             }),
         );
-        client.answer(id);
+        client.info = client.answer(id);
         client.write(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         client
     }
@@ -268,4 +271,20 @@ fn a_wrong_config_is_reported() {
         let error = String::from_utf8(out.stderr).unwrap();
         assert!(error.contains(expected), "{error}");
     }
+}
+
+#[test]
+fn the_agent_is_told_the_limits_and_can_estimate() {
+    let mut client = Client::new("scan_mb = 3\ntime_s = 9");
+    let instructions = client.info["instructions"].as_str().unwrap();
+    for expected in ["at most 3 MB", "9 seconds", "estimate"] {
+        assert!(instructions.contains(expected), "{instructions}");
+    }
+    let estimate = |sql: &str| json!({"name": "estimate", "arguments": {"sql": sql}});
+    let id = client.send("tools/call", estimate("SELECT 1"));
+    let reply = client.summary(id);
+    assert_eq!(reply["scan_limit_mb"], 3, "{reply}");
+    assert_eq!(reply["within_limit"], true, "{reply}");
+    let id = client.send("tools/call", estimate("DROP TABLE t"));
+    assert_eq!(client.summary(id)["error"]["code"], "READ_ONLY");
 }

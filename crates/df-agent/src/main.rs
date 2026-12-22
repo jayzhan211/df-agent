@@ -7,9 +7,9 @@ mod worker;
 use std::path::Path;
 use std::sync::Arc;
 
-use df_agent_core::Config;
+use df_agent_core::{Config, Limits};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use server::Server;
@@ -18,6 +18,8 @@ use worker::Request;
 #[derive(Clone)]
 struct Tools {
     server: Arc<Server>,
+    /// For the agent, about all tools.
+    instructions: Arc<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -32,6 +34,12 @@ struct DescribeParams {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct QueryParams {
     /// One SQL statement: SELECT, SHOW, DESCRIBE or EXPLAIN.
+    sql: String,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct EstimateParams {
+    /// One SQL statement, as it would be sent to query.
     sql: String,
 }
 
@@ -93,10 +101,56 @@ impl Tools {
         }
         self.call(Request::Query { sql }, context).await
     }
+
+    #[tool(
+        name = "estimate",
+        description = "Without running a SQL statement, estimate how many MB it would read from \
+                       the files, and whether that is within the limit of this server. Reads \
+                       file metadata only.",
+        annotations(read_only_hint = true)
+    )]
+    async fn estimate(
+        &self,
+        Parameters(EstimateParams { sql }): Parameters<EstimateParams>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        if let Err(e) = df_agent_core::check(&sql) {
+            return CallToolResult::error(vec![ContentBlock::text(e.to_reply())]);
+        }
+        self.call(Request::Estimate { sql }, context).await
+    }
 }
 
-#[tool_handler(name = "df-agent")]
-impl ServerHandler for Tools {}
+#[tool_handler]
+impl ServerHandler for Tools {
+    fn get_info(&self) -> ServerConfig {
+        let capabilities = ServerCapabilities::builder().enable_tools().build();
+        ServerConfig::new(capabilities)
+            .with_server_info(Implementation::new("df-agent", env!("CARGO_PKG_VERSION")))
+            .with_instructions(self.instructions.as_str())
+    }
+}
+
+/// What every agent should know before its first call. The limits are those of
+/// the config.
+fn instructions(limits: &Limits) -> String {
+    format!(
+        "Read-only SQL with Apache DataFusion on local Parquet, CSV and JSON files.\n\
+         \n\
+         - Every call may read at most {scan} MB from the files, use {memory} MB of memory \
+         (sorts and aggregations can go on with {disk} MB of temporary files) and take {time} \
+         seconds. A query that goes over is stopped and returns no rows.\n\
+         - estimate tells how many MB a query would read, and whether that is within the limit, \
+         without running it.\n\
+         - The SQL is close to PostgreSQL's. Names with capital letters need double quotes, as \
+         describe_table writes them. For the time between two timestamps, subtract them; \
+         date_part('epoch', t) gives seconds. There is no date_diff or unix_timestamp.",
+        scan = limits.scan_mb,
+        memory = limits.memory_mb,
+        disk = limits.temp_disk_mb,
+        time = limits.time_s,
+    )
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -115,7 +169,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn serve(config: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let limits = Config::load(config)?.limits;
     let server = Server::start(config, limits).await?;
-    let service = Tools { server }.serve(rmcp::transport::stdio()).await?;
+    let tools = Tools {
+        server,
+        instructions: Arc::new(instructions(&limits)),
+    };
+    let service = tools.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }

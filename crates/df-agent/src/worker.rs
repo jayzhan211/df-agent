@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use df_agent_core::{Result, Sandbox};
+use df_agent_core::{AgentError, Result, Sandbox};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,6 +23,7 @@ pub enum Request {
     ListTables,
     DescribeTable { table: String, columns: Vec<String> },
     Query { sql: String },
+    Estimate { sql: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,11 +84,15 @@ pub fn run(config: &Path, temp_dir: &Path) -> std::io::Result<()> {
                     sandbox.describe_table(&table, &columns).await
                 }
                 Request::Query { sql } => sandbox.query(&sql).await,
+                Request::Estimate { sql } => sandbox.estimate(&sql).await,
             }
         }));
         send(&Line::Done(match answer {
             Ok(answer) => answer.map_err(|e| e.to_reply()),
-            Err(panic) => Err(format!("The query failed with an internal error: {panic}")),
+            Err(panic) => {
+                let message = format!("The query failed with an internal error: {panic}");
+                Err(AgentError::internal(message).to_string())
+            }
         }))?;
         while runtime.metrics().num_alive_tasks() > 0 {
             std::thread::sleep(Duration::from_millis(1));

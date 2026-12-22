@@ -453,3 +453,235 @@ async fn config_mistakes_are_reported() {
         assert!(error.contains(expected), "{config}: {error}");
     }
 }
+
+/// 200,000 rows in 4 row groups, sorted by `id`.
+async fn numbers(limits: &str) -> (TempDir, Sandbox) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("numbers.parquet");
+    let write = format!(
+        "COPY (SELECT value AS id, md5(CAST(value AS VARCHAR)) AS hash, value % 7 AS small \
+         FROM generate_series(1, 200000)) TO '{}' STORED AS PARQUET \
+         OPTIONS ('format.max_row_group_size' '50000')",
+        path.display()
+    );
+    let ctx = datafusion::prelude::SessionContext::new();
+    ctx.sql(&write).await.unwrap().collect().await.unwrap();
+    let config = format!("{limits}\n[[table]]\nname = \"numbers\"\npath = \"numbers.parquet\"\n");
+    let config = write_config(dir.path(), &config);
+    let sandbox = Sandbox::open(&config, dir.path()).await.unwrap();
+    (dir, sandbox)
+}
+
+async fn estimate(sandbox: &Sandbox, sql: &str) -> Value {
+    summary(&sandbox.estimate(sql).await.unwrap())
+}
+
+fn mb(value: &Value) -> f64 {
+    value.as_f64().unwrap()
+}
+
+#[tokio::test]
+async fn estimates_are_close_to_what_queries_read() {
+    let (_dir, sandbox) = numbers("").await;
+    let sql = "SELECT count(DISTINCT hash) FROM numbers";
+    let estimated = estimate(&sandbox, sql).await;
+    assert_eq!(estimated["files"], 1, "{estimated}");
+    assert_eq!(estimated["row_groups"], 4, "{estimated}");
+    assert_eq!(estimated["within_limit"], true, "{estimated}");
+    let stats = summary(&sandbox.query(sql).await.unwrap())["stats"].clone();
+    let (estimated_mb, read_mb) = (
+        mb(&estimated["estimated_scan_mb"]),
+        mb(&stats["scanned_mb"]),
+    );
+    assert!(read_mb > 1.0, "{stats}");
+    assert!(
+        (0.9..=1.1).contains(&(estimated_mb / read_mb)),
+        "estimated {estimated_mb} MB, read {read_mb} MB"
+    );
+
+    // Fewer columns, and row groups that the statistics rule out.
+    let all = mb(&estimate(&sandbox, "SELECT * FROM numbers").await["estimated_scan_mb"]);
+    let one = mb(&estimate(&sandbox, "SELECT sum(small) FROM numbers").await["estimated_scan_mb"]);
+    assert!(
+        one < estimated_mb && estimated_mb < all,
+        "{one} {estimated_mb} {all}"
+    );
+    let last = estimate(
+        &sandbox,
+        "SELECT count(hash) FROM numbers WHERE id > 150000",
+    )
+    .await;
+    assert_eq!(last["row_groups"], 1, "{last}");
+    assert_eq!(last["row_groups_skipped"], 3, "{last}");
+    assert!(
+        mb(&last["estimated_scan_mb"]) < estimated_mb / 3.0,
+        "{last}"
+    );
+
+    let nothing = estimate(&sandbox, "SELECT 1").await;
+    assert_eq!(nothing["files"], 0, "{nothing}");
+    assert_eq!(nothing["estimated_scan_mb"], 0.0, "{nothing}");
+}
+
+#[tokio::test]
+async fn estimates_say_whether_a_query_fits_the_limit() {
+    let (_dir, sandbox) = numbers("[limits]\nscan_mb = 1").await;
+    let over = estimate(&sandbox, "SELECT count(DISTINCT hash) FROM numbers").await;
+    assert_eq!(over["within_limit"], false, "{over}");
+    assert_eq!(over["scan_limit_mb"], 1, "{over}");
+    assert!(
+        over["hint"].as_str().unwrap().contains("Read less"),
+        "{over}"
+    );
+    // Stops after 201 rows.
+    let early = estimate(&sandbox, "SELECT hash FROM numbers").await;
+    assert!(
+        early["hint"]
+            .as_str()
+            .unwrap()
+            .contains("may read much less"),
+        "{early}"
+    );
+    let fits = estimate(&sandbox, "SELECT count(*) FROM numbers WHERE small = 3").await;
+    assert_eq!(fits["within_limit"], true, "{fits}");
+    // Nothing is run, and nothing that writes is planned.
+    let (_, error) = codes(sandbox.estimate("DELETE FROM numbers").await);
+    assert_eq!(error, "READ_ONLY");
+}
+
+#[tokio::test]
+async fn pages_in_no_order_are_flagged() {
+    let (_dir, sandbox) = numbers("").await;
+    for (sql, flagged) in [
+        ("SELECT id FROM numbers LIMIT 10 OFFSET 10", true),
+        (
+            "SELECT * FROM (SELECT id FROM numbers OFFSET 5) LIMIT 3",
+            true,
+        ),
+        (
+            "SELECT id FROM numbers ORDER BY id LIMIT 10 OFFSET 10",
+            false,
+        ),
+        (
+            "SELECT id AS i FROM numbers ORDER BY hash LIMIT 10 OFFSET 10",
+            false,
+        ),
+        ("SELECT id FROM numbers LIMIT 10", false),
+    ] {
+        let warnings = summary(&sandbox.query(sql).await.unwrap())["warnings"].to_string();
+        assert_eq!(
+            warnings.contains("OFFSET without ORDER BY"),
+            flagged,
+            "{sql}"
+        );
+        let warnings = estimate(&sandbox, sql).await["warnings"].to_string();
+        assert_eq!(
+            warnings.contains("OFFSET without ORDER BY"),
+            flagged,
+            "{sql}"
+        );
+    }
+}
+
+/// The code, and the whole reply, of a call that failed.
+fn codes(reply: Result<Vec<String>>) -> (Value, String) {
+    let error = reply.expect_err("the call should fail").to_reply();
+    let json: Value = serde_json::from_str(&error).unwrap();
+    let code = json["error"]["code"].as_str().unwrap().to_string();
+    assert!(json["error"]["message"].is_string(), "{json}");
+    (json, code)
+}
+
+#[tokio::test]
+async fn errors_have_a_code_and_say_what_to_do() {
+    let (_dir, sandbox) = people().await;
+    let cases = [
+        ("SELEC 1", "SQL_SYNTAX", None),
+        ("SELECT 'abc", "SQL_SYNTAX", None),
+        ("SELECT 1; SELECT 2", "BAD_REQUEST", None),
+        ("", "BAD_REQUEST", None),
+        ("SELECT * FROM peple", "UNKNOWN_TABLE", Some("people")),
+        ("SELECT * FROM 'people.csv'", "UNKNOWN_TABLE", None),
+        (
+            "SELECT full_name FROM people",
+            "UNKNOWN_COLUMN",
+            Some("\"Full Name\""),
+        ),
+        (
+            "SELECT \"full name\" FROM people",
+            "UNKNOWN_COLUMN",
+            Some("\"Full Name\""),
+        ),
+        (
+            "SELECT p.nte FROM people p",
+            "UNKNOWN_COLUMN",
+            Some("p.note"),
+        ),
+        (
+            "SELECT id FROM people a JOIN people b ON a.id = b.id",
+            "AMBIGUOUS_COLUMN",
+            None,
+        ),
+        (
+            "SELECT uper(note) FROM people",
+            "UNKNOWN_FUNCTION",
+            Some("upper"),
+        ),
+        (
+            "SELECT date_diff('day', now(), now())",
+            "UNKNOWN_FUNCTION",
+            None,
+        ),
+        ("SELECT unix_timestamp(now())", "UNKNOWN_FUNCTION", None),
+        ("SELECT sum(id > 1) FROM people", "BAD_ARGUMENTS", None),
+        ("SELECT abs()", "BAD_ARGUMENTS", None),
+        ("SELECT note - 'x' FROM people", "TYPE_MISMATCH", None),
+        (
+            "SELECT CAST(\"Full Name\" AS INT) FROM people",
+            "TYPE_MISMATCH",
+            None,
+        ),
+        ("SELECT id, count(*) FROM people", "PLAN_ERROR", None),
+        ("SELECT 1 / 0", "EXECUTION_ERROR", None),
+    ];
+    for (sql, code, suggestion) in cases {
+        let (json, found) = codes(sandbox.query(sql).await);
+        assert_eq!(found, code, "{sql}: {json}");
+        let suggestions = json["error"]["did_you_mean"].to_string();
+        if let Some(name) = suggestion {
+            assert_eq!(json["error"]["did_you_mean"][0], name, "{sql}: {json}");
+        }
+        // DataFusion's advice that agents cannot follow, and its wrong guesses.
+        let text = json.to_string();
+        assert!(
+            !text.contains("enable_ident_normalization"),
+            "{sql}: {json}"
+        );
+        assert!(!suggestions.contains("date_bin"), "{sql}: {json}");
+    }
+
+    let (json, code) = codes(sandbox.query("SELECT date_diff('day', now(), now())").await);
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("date_part('epoch'"),
+        "{code}"
+    );
+    let (json, code) = codes(sandbox.describe_table("peopel", &[]).await);
+    assert_eq!(code, "UNKNOWN_TABLE");
+    assert_eq!(json["error"]["did_you_mean"][0], "people", "{json}");
+    let (json, code) = codes(
+        sandbox
+            .describe_table("people", &["Note".into(), "nope".into()])
+            .await,
+    );
+    assert_eq!(code, "UNKNOWN_COLUMN");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("\"Full Name\""),
+        "{json}"
+    );
+}

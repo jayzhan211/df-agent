@@ -5,7 +5,7 @@ use datafusion::logical_expr::LogicalPlan;
 use datafusion::sql::parser::{DFParser, Statement};
 use datafusion::sql::sqlparser::ast::{Query, SetExpr, Statement as SqlStatement};
 
-use crate::{Error, Result};
+use crate::{AgentError, Error, Result};
 
 /// Parse one statement, and refuse it if it is not one that reads.
 ///
@@ -19,8 +19,8 @@ pub fn parse(sql: &str) -> Result<Statement> {
     }
     match (statements.pop_front(), statements.len()) {
         (Some(statement), 0) => Ok(statement),
-        (None, _) => Err(Error::Other("there is no SQL statement to run".into())),
-        _ => Err(Error::Other("run one statement per call".into())),
+        (None, _) => Err(AgentError::bad_request("There is no SQL statement to run.").into()),
+        _ => Err(AgentError::bad_request("Send one SQL statement per call.").into()),
     }
 }
 
