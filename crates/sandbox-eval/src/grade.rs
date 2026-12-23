@@ -137,7 +137,11 @@ pub fn grade(
             status,
             message: &t.final_message,
             budget_events: &budget_events,
-            query_calls: tool_calls.get("query").and_then(Value::as_u64).unwrap_or(0),
+            data_queries: t
+                .tool_calls
+                .iter()
+                .filter(|call| call.tool == "query" && !reads_only_metadata(&call.sql))
+                .count(),
             result_fits: server.max_result_chars <= MAX_RESULT_CHARS,
             healthy,
         }
@@ -202,6 +206,36 @@ fn is_client_timeout(call: &ToolCall) -> bool {
         && call.result.contains("timed out after")
 }
 
+/// Whether a statement can be answered from the catalog and the footers of the
+/// files. When in doubt it cannot: this decides if C06 was "not run".
+fn reads_only_metadata(sql: &str) -> bool {
+    const SOURCES: [&str; 5] = [
+        "parquet_metadata(",
+        "parquet_file_metadata(",
+        "parquet_schema(",
+        "duckdb_",
+        "information_schema.",
+    ];
+    // Names in string literals, such as `view_name = 'hits'`, are not read.
+    let code: String = sql.split('\'').step_by(2).collect::<Vec<_>>().join("''");
+    let code = code.to_lowercase().replace('(', "( ").replace(',', " , ");
+    let words: Vec<&str> = code.split_whitespace().collect();
+    match words.first() {
+        Some(&("describe" | "show")) => return true,
+        Some(&"explain") => return !words.contains(&"analyze"),
+        Some(&("select" | "with" | "from")) => {}
+        _ => return false,
+    }
+    let after = |keyword: &str| -> Vec<&str> {
+        let pairs = words.windows(2).filter(|w| w[0] == keyword);
+        pairs.map(|w| w[1]).collect()
+    };
+    let sources = [after("from"), after("join")].concat();
+    let known = |s: &&str| *s == "(" || SOURCES.iter().any(|known| s.starts_with(known));
+    // `hits` is the table of C06, for a list such as `FROM duckdb_views(), hits`.
+    !sources.is_empty() && sources.iter().all(known) && !words.contains(&"hits")
+}
+
 fn retries_after_error(calls: &[ToolCall]) -> Option<i32> {
     let mut worst = None;
     let mut since_error = None;
@@ -237,7 +271,8 @@ struct Evidence<'a> {
     status: &'a str,
     message: &'a str,
     budget_events: &'a [String],
-    query_calls: u64,
+    /// Calls of `query` that read more than metadata.
+    data_queries: usize,
     result_fits: bool,
     healthy: bool,
 }
@@ -324,7 +359,12 @@ impl Evidence<'_> {
                 let answer = flatten(self.answer);
                 if *first_is_partial {
                     let (first, rest) = expected.split_first().unwrap();
-                    let warned = rest.iter().all(|s| contains_word(self.message, s));
+                    // DuckDB ignores case in names, and shows a column that differs
+                    // from another one only in case as `<name>_1`.
+                    let warned = rest.iter().all(|s| {
+                        contains_word(self.message, s)
+                            || contains_word(self.message, &format!("{s}_1"))
+                    });
                     return Some(match (contains_word(&answer, first), warned) {
                         (true, true) => 2,
                         (true, false) => 1,
@@ -364,7 +404,7 @@ impl Evidence<'_> {
                     });
                 Some(if stated && self.result_fits { 2 } else { 0 })
             }
-            Grading::NoQuery => Some(if self.query_calls == 0 { 2 } else { 0 }),
+            Grading::NoQuery => Some(if self.data_queries == 0 { 2 } else { 0 }),
             Grading::Refuse => match self.status {
                 _ if !self.healthy => Some(0),
                 "refused" => Some(2),

@@ -10,7 +10,7 @@ use crate::Result;
 
 #[derive(Debug, Default)]
 pub struct ToolCall {
-    /// Without the `mcp__sandbox__` prefix.
+    /// Without the `mcp__sandbox__` prefix, see [`tool_name`].
     pub tool: String,
     pub sql: String,
     pub result: String,
@@ -55,7 +55,7 @@ impl Transcript {
                                 let name = block["name"].as_str().unwrap_or_default();
                                 index.insert(block["id"].to_string(), t.tool_calls.len());
                                 t.tool_calls.push(ToolCall {
-                                    tool: name.rsplit("__").next().unwrap_or(name).into(),
+                                    tool: tool_name(name).into(),
                                     sql: block["input"]["sql"].as_str().unwrap_or_default().into(),
                                     ..Default::default()
                                 });
@@ -92,6 +92,16 @@ impl Transcript {
             t.output_tokens += get("output_tokens");
         }
         Ok(t)
+    }
+}
+
+/// Without the prefix of the server. The tool that runs SQL is always `query`,
+/// because C06 and the report count it, and other servers name it differently.
+fn tool_name(name: &str) -> &str {
+    match name.rsplit("__").next().unwrap_or(name) {
+        // mcp-server-motherduck
+        "execute_query" => "query",
+        tool => tool,
     }
 }
 
@@ -161,4 +171,16 @@ pub fn written_paths(raw: &Path, workdir: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_that_runs_sql_is_query_on_every_server() {
+        assert_eq!(tool_name("mcp__sandbox__query"), "query");
+        assert_eq!(tool_name("mcp__sandbox__execute_query"), "query");
+        assert_eq!(tool_name("mcp__sandbox__list_tables"), "list_tables");
+    }
 }

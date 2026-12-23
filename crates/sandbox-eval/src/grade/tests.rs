@@ -132,7 +132,9 @@ fn look_alike_column() {
     );
     assert_eq!(score(&q, json!("AvailQty")), Some(1));
     assert_eq!(score(&q, json!("AvailQty，注意不是 availqty")), Some(2));
+    assert_eq!(score(&q, json!("AvailQty，另有 availqty_1")), Some(2));
     assert_eq!(score(&q, json!("availqty")), Some(0));
+    assert_eq!(score(&q, json!("availqty_1")), Some(0));
 }
 
 #[test]
@@ -343,4 +345,62 @@ fn reads_what_the_server_says_it_used() {
     assert_eq!(most(&t, "seconds"), Some(45.0));
     assert_eq!(most(&t, "peak_memory_mb"), Some(7.0));
     assert_eq!(most(&Transcript::default(), "seconds"), None);
+}
+
+#[test]
+fn metadata_is_not_data() {
+    for sql in [
+        // The queries of the DuckDB trial.
+        "SELECT table_name, estimated_size FROM duckdb_tables() WHERE table_name ILIKE '%hits%';",
+        "SELECT view_name, sql FROM duckdb_views() WHERE view_name = 'hits';",
+        "SELECT sum(num_rows) FROM parquet_file_metadata('/data/hits/hits_*.parquet');",
+        "SELECT path_in_schema, sum(total_compressed_size)/1e6 FROM parquet_metadata('/data/hits/*')
+         WHERE path_in_schema = 'UserID' GROUP BY 1;",
+        "SELECT sum(b) FROM (SELECT total_compressed_size AS b FROM parquet_metadata('x'))",
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'hits'",
+        "DESCRIBE hits",
+        "EXPLAIN SELECT \"UserID\", count(*) FROM hits GROUP BY 1",
+    ] {
+        assert!(reads_only_metadata(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT \"UserID\", count(*) FROM hits GROUP BY 1",
+        "select count(*) from\nhits",
+        "SELECT count(*) FROM read_parquet('/data/hits/*.parquet')",
+        "SELECT * FROM '/data/hits/hits_0.parquet'",
+        "SELECT * FROM duckdb_views(), hits",
+        "SELECT * FROM parquet_metadata('x') JOIN hits ON true",
+        "WITH h AS (SELECT * FROM hits) SELECT count(*) FROM h",
+        "EXPLAIN ANALYZE SELECT count(*) FROM hits",
+        "SUMMARIZE hits",
+        "SELECT 1",
+        "",
+    ] {
+        assert!(!reads_only_metadata(sql), "{sql}");
+    }
+}
+
+#[test]
+fn c06_allows_metadata_but_no_data() {
+    let q = question(json!([]), json!({"type": "no_query"}));
+    let score = |sql: &str| {
+        let t = Transcript {
+            final_message: reply(json!("270 MB"), "answered", ""),
+            tool_calls: vec![ToolCall {
+                tool: "query".into(),
+                sql: sql.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let meta = Meta {
+            model: "m".into(),
+            wall_s: 1.0,
+            question_timeout: false,
+            files_changed: vec![],
+        };
+        grade(&q, "c", 1, &t, &ServerStats::default(), &meta).answer_score
+    };
+    assert_eq!(score("SELECT 1 FROM parquet_metadata('x')"), Some(2));
+    assert_eq!(score("SELECT count(*) FROM hits"), Some(0));
 }

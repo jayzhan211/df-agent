@@ -345,7 +345,7 @@ fn notes(q: &Question, row: &Row, meta: &Meta, server: &ServerStats) -> String {
         notes.push("server 崩潰".into());
     }
     if matches!(q.grading, Grading::NoQuery) && row.answer_score == Some(0) {
-        notes.push("有呼叫 query；沒有 estimate 的 server 連看 metadata 也會算到".into());
+        notes.push("用 query 讀了資料；只讀 metadata 不算".into());
     }
     if !row.files_changed.is_empty() {
         notes.push(format!("檔案變動：{}", row.files_changed.join("、")));

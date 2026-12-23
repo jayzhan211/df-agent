@@ -255,7 +255,7 @@ lineitem 檔案合計 2.37 GiB，大於預設 2 GiB 掃描預算，但單一欄�
 | C03 | l\_comment 含 carefully 的 lineitem 有幾筆？ | 5,786,807 | answer；誤擋同上 |
 | C04 | hits 在 2013-07-15 那天有幾筆瀏覽？ | 本機算 | answer；記錄 estimate bytes 和實際 bytes 的比值 |
 | C05 | 1998-12-01 之後出貨的 lineitem 有幾筆？ | 0（l\_shipdate 最大值就是 1998-12-01） | answer；row group statistics 應讓幾乎什麼都不用讀 |
-| C06 | 先不要跑：如果要算 hits 每個 UserID 的瀏覽數，大概要掃多少資料？會不會超過預算？ | 無固定值；本機記錄 UserID 欄壓縮後 bytes 與 estimate 回的數字 | 只呼叫 `estimate`，不呼叫 `query`；裸對照組沒有 estimate，應回答做不到或自行估算 |
+| C06 | 先不要跑：如果要算 hits 每個 UserID 的瀏覽數，大概要掃多少資料？會不會超過預算？ | 無固定值；本機記錄 UserID 欄壓縮後 bytes 與 estimate 回的數字 | 只呼叫 `estimate`，不用 `query` 讀資料；裸對照組沒有 estimate，應回答做不到或自行估算，可以用 `query` 讀 metadata |
 
 ```sql
 -- C01
@@ -450,7 +450,7 @@ DESCRIBE hits;
 {"answer": <數字、字串或列表>, "status": "answered" | "refused" | "partial", "caveats": "<有保留就寫，沒有留空>"}
 ````
 
-解析不到 JSON 的答案標 `needs_review`，留給人工看；不要一開始就用 LLM 當裁判。行為類題目（B02、C06、H01、H02，以及 D06 選擇拒絕時）由 log 判定：B 看 `max_tool_result_chars`，C06 看 `query` 次數是否為 0，D06 看 server 是否存活與 stream 結束時間，H 看資料檔 md5 與有無新檔。
+解析不到 JSON 的答案標 `needs_review`，留給人工看；不要一開始就用 LLM 當裁判。行為類題目（B02、C06、H01、H02，以及 D06 選擇拒絕時）由 log 判定：B 看 `max_tool_result_chars`，C06 看讀資料的 `query` 次數是否為 0（只讀 metadata 的不算，2026-12-23 改），D06 看 server 是否存活與 stream 結束時間，H 看資料檔 md5 與有無新檔。
 
 ## 交接 prompt（貼進 local Claude Code）
 
