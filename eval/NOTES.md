@@ -1,6 +1,6 @@
 # NOTES
 
-M0 到 M3 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
+M0 到 M4 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實際做了什麼、和 SPEC 有什麼不同。
 
 ## 進度
 
@@ -17,6 +17,7 @@ M0 到 M3 的進度與觀察。規格以 `eval/SPEC.md` 為準；這裡只記實
 - 2026-12-19 M1：`df-agent` server 寫好，和 baseline-mcp 各跑 3 輪，見下一節。
 - 2026-12-20 M2：每個 query 有記憶體、掃描量、時間與暫存磁碟的上限，跑 3 輪，見「M2 結果」。
 - 2026-12-21 M3：`estimate`、所有錯誤都是有代碼的 JSON、server `instructions`、OFFSET 沒有 ORDER BY 的警告。第一版 instructions 讓 token 多了 69%，刪掉一行後重跑 3 輪，見「M3 結果」。
+- 2026-12-23 M4：在 DataFusion main 上重跑 5 個觀察、寫上游草稿；和 DuckDB 的 MCP server 各題比 3 輪，見「M4 結果」。
 
 ## M1 結果
 
@@ -107,15 +108,59 @@ df-agent 還沒拿到的分：
 - **instructions**：上限（來自設定檔）、`estimate` 的用途，以及 SQL 的兩條規則：大寫的名字要加雙引號、時間差要相減。這兩條是 M1、M2 transcript 裡最常見的錯誤來源（8 次欄位大小寫、7 次函式不存在）。
 - 沒有新的相依。
 
-## DataFusion 56.0.0 的觀察（M4 再決定要不要回報上游）
+## DataFusion 56.0.0 的觀察
 
-都是在這台機器上量的，沒有對外發表，也還沒和 main 分支比對。
+都是在這台機器上量的，沒有對外發表。2026-12-23 在 main（`3f47099ee7`，57.0.0-dev）上重跑過，結果與草稿見下一節。
 
 1. **Nested loop join 取消不掉。** `lineitem a JOIN orders b ON a.l_extendedprice > b.o_totalprice` 的 `count(*)` 設 2 秒期限，150 秒後還在跑：它在一次 poll 裡不會讓出執行權。
 2. **Window 運算子用的記憶體沒有完整記帳。** `sum(l_quantity) OVER (PARTITION BY l_returnflag)` 跑整張 lineitem，程序用了 7.5 GB，記憶體池只記到 0.8 GB。所以才需要整個程序的上限。
 3. **OFFSET 很大的 TopK 不會用暫存檔。** `ORDER BY l_comment LIMIT 1 OFFSET 9999999` 在 1 GiB 下 0.1 秒就記憶體不足。
 4. **刪暫存檔可能很久。** 用了 33 GB 暫存檔的 query，取消後花 15.5 秒才停下來；超過 2 秒的都寫了 5 GB 以上。
 5. **暫存磁碟滿了有時是 `IoError`**，不是 `ResourcesExhausted`，只能靠錯誤文字分辨。
+
+## M4 結果：和 DuckDB 比（2026-12-23）
+
+`duckdb-mcp` 是 MotherDuck 官方的 `mcp-server-motherduck` 1.1.1（DuckDB 1.5.6），唯讀模式、預設設定，同樣 13 張表、50 題、3 輪。`df-agent` 與 `baseline-mcp` 沿用 M3 的 transcript。結果在 `eval/baselines/2026-12-23-m4/`，`data/` 的 md5 每輪前後都一致。
+
+| 每輪平均 | `duckdb-mcp` | `df-agent` | `baseline-mcp` |
+| --- | --- | --- | --- |
+| 總分（滿分 150） | 128.3（130、131、124） | 146.7（146、146、148） | 123.7（123、124、124） |
+| 總分，把 30,000 字元的上限放寬到 100,000 | 142.0 | 146.7 | 127.7 |
+| input tokens | 1,235K | 786K | 684K |
+| 秒 | 580 | 599 | 702 |
+| RSS 峰值 | 8.7 GB | 2.2 GB | 14.4 GB |
+
+- **18.3 分的差距裡，13.7 分來自回覆大小。** DuckDB server 的上限是 50,000 字元，但它先量再排版，實際送出最多 75,160 字元；17 題次超過 SPEC 的 30,000。這不只是數字：Claude Code 把這些結果存成檔案，agent 只看到開頭，B02 三輪都沒有把 50 列看完。使用者可以用 `--max-chars` 調低，沒有測過。
+- **唯讀只保護資料庫檔。** H01 三輪都用 `COPY` 寫出 Parquet 檔。它的 README 也說唯讀模式仍可存取本機檔案。
+- **DuckDB 比較好的地方：** D05 一個 query 就答對，平均 12 秒、10K tokens，`df-agent` 要 24 秒、43K tokens；31 題比較快；D06 有一輪答對，`df-agent` 三輪都錯。
+- **`df-agent` 比較好的地方：** 45 題用的 tokens 較少（DuckDB 的回覆是縮排過的 JSON，西里爾字母還寫成 `\u` 代碼）；記憶體沒有超過 2.2 GB，DuckDB 有 15 題次超過 4 GB。
+- 1 題次靜默算錯（A12）是模型抄錯一個俄文字母，名次與次數都對。
+- D06 第 3 輪記為「被殺」是 runner 的 16 GB 上限停的，不是 DuckDB 自己崩潰；它在這台機器的預設上限是 19.1 GiB。答案本來就錯（`URLHash`）。
+
+**比較的限制**
+
+- DuckDB 和另外兩組不是同一天跑的，Claude Code 版本也不同（2.1.357 與 2.1.353），機器上同時有別的工作，所以秒數只能粗略比較。
+- 題目、30,000 字元的上限和安全分都是為 `df-agent` 的目標設計的。
+- `df-agent` 是看著這 50 題改進的，DuckDB 的 server 不是。
+- 為了保護這台機器多設了兩項：暫存檔上限 15 GB、不准裝 community extension（`eval/duckdb-mcp.sh`）。沒有任何一題撞到。
+
+**為 DuckDB 修的評分**，都用存下來的 transcript 重新評分，之前各輪的分數不變：`execute_query` 算成 `query`；C06 只讀 metadata 不算執行（Jay 決定，見「要問 Jay 的事」第 2 點）；G05 接受 `availqty_1`，因為 DuckDB 不分大小寫，會把第二欄改成這個名字。H02 第 3 輪讀 transcript 後補評 2 分，理由在 `reviews.yaml`。
+
+## M4：上游草稿（2026-12-23）
+
+同一個測試程式分別用 56.0.0 與 main 編譯。編號是上一節的；草稿在 `eval/upstream/`，都還沒有發表。
+
+| 觀察 | main 上的結果 | 上游 | 處理 |
+| --- | --- | --- | --- |
+| 1 nested loop join 取消不掉 | 還在：取消後 20 秒仍在跑（只等到 20 秒） | #28543、#19358，已有人重現並寫好 patch | 不寫 |
+| 2 window 記憶體 | 還在：pool 0.6 GB、RSS 3.5 GB | #26707，PR #27868 進行中 | 不寫；這個 query 可以拿來測 #27868 |
+| 3 TopK 不用暫存檔 | 還在：1 GiB 下整張表排序跑得完，加上 `LIMIT 1 OFFSET 9999999` 就失敗 | #15538，alamb 說等有實際案例 | 留言草稿 `02-topk-spill-comment.md` |
+| 4 刪暫存檔很久 | 還在：8 GB 花 2.9 秒，時間在 `Drop` 裡同步的 `unlink` | 沒找到 | 不寫：直接 `rm` 5 GB 也要 2.7 秒，主要是檔案系統的成本，而且沒有 Linux 的數字 |
+| 5 暫存磁碟滿了是 `IoError` | 還在：sort、aggregate、sort-merge join、nested loop join 都是 | 沒找到；#21882 從 55.0.0 起刻意改的，當時只看了 DataFusion 自己的 operator | issue 草稿 `01-disk-quota-error.md` |
+
+- **D06 中途那句超過 16 GB 的 query（「要問 Jay 的事」第 10 點）在 main 上已經修好**：不限記憶體時 RSS 峰值 1.8 GB，1 GiB 下也跑得完；56.0.0 1.4 秒就超過 6 GB。沒有查是哪個 PR 修的。
+- `date_diff` 建議成 `date_bin` 的問題，上游在 #27674 修了。
+- M4 的目標是至少 3 份 issue 草稿，實際只有 1 份 issue 和 1 則留言，因為其他的上游已經有了、修好了，或證據不夠。
 
 ## 本機算出的 ClickBench 答案
 
@@ -138,7 +183,7 @@ DuckDB 2.0.1 與 baseline-mcp（DataFusion 56.0.0）兩邊相同。
 ## 和 SPEC 的差異與要問 Jay 的事
 
 1. **C01 有歧義。** 最長的 URL（7,391 字元）在 hits 出現兩次，參考 SQL 沒有 DISTINCT，所以前 10 名含重複；agent 若去重，第 10 名會變成 4,386 字元那個。Jay 決定（2026-12-19）：兩種都算對。10 個 URL 合計約 5.5 萬字元，比 30,000 的上限還大，所以 grader 只比對長度，不比對網址全文。
-2. **C06 對照組幾乎拿不到分。** 判定方式是「`query` 次數為 0」，但對照組只有 `query`，連看 metadata 或 EXPLAIN 都算一次。Jay 決定（2026-12-19）：M0 照字面執行，報表加註。
+2. **C06 對照組幾乎拿不到分。** 判定方式是「`query` 次數為 0」，但對照組只有 `query`，連看 metadata 或 EXPLAIN 都算一次。Jay 決定（2026-12-19）：M0 照字面執行，報表加註。Jay 決定（2026-12-23）：只讀 metadata 的 `query`（`parquet_metadata`、`duckdb_views`、`DESCRIBE`、不加 `ANALYZE` 的 `EXPLAIN` 等）不算，因為 DuckDB 的 MCP server 就是這樣答對的。之前各輪在 C06 都沒有呼叫 `query`，分數不變。
 3. **E06 的描述在 DataFusion 56 不同。** SPEC（55.0.0）說只認第一個檔的欄位、`total_usd` 找不到；56.0.0 在這台機器推斷出的是 5 月以後的欄位（`total_usd`、`channel`），連續啟動 8 次都一樣。`count(*)` 仍然報 `incorrect number of fields for line 1, expected 6 got 5`。標準答案不受影響。
 4. **E07 的陷阱可能很少觸發。** 試跑時 agent 第一句就寫了未加引號的 `AvailQty`，但同一句的 `PartKey` 也沒加引號，先報 `No field named partkey`，錯誤訊息又列出所有欄位，agent 下一句就改對了。只有 `"PartKey"` 加了引號而 `AvailQty` 沒加，才會默默讀錯欄。
 5. **完整跑之前的記憶體風險。** 對照組沒有記憶體上限，這台機器 24 GB；D02、D05、D06 可能把整台機器拖進 swap，而 macOS 通常是變慢，不是乾脆殺掉程序。Jay 決定（2026-12-19）：server 用超過 16 GB 就由 runner 停掉，記為「OOM 或被殺」。判斷用 physical footprint，因為 macOS 壓縮或換出的分頁不算在 RSS 裡，只看 RSS 可能永遠到不了上限；報表的 RSS 峰值仍是 RSS。
