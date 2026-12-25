@@ -109,6 +109,40 @@ target/release/sandbox-eval run --config baseline-mcp --run 1 -- target/release/
 target/release/sandbox-eval compare --config baseline-mcp,df-agent
 ```
 
+### Next to DuckDB's MCP server
+
+[`mcp-server-motherduck`](https://github.com/motherduckdb/mcp-server-motherduck) 1.1.1 with DuckDB
+1.5.6, on the same questions and files, three runs on 2026-12-23. It ran read-only with its default
+settings, plus a 15 GB cap on temporary files and no community extensions, to protect the machine.
+The `df-agent` numbers are the ones from the table above.
+
+| | `mcp-server-motherduck` | `df-agent` |
+| --- | --- | --- |
+| Total | 128.3 | 146.7 |
+| Total if replies up to 100,000 characters were allowed | 142.0 | 146.7 |
+| Replies over 30,000 characters | 17 of 150 | 0 of 150 |
+| Runs that left new files behind | 3 of 150 | 0 of 150 |
+| Server used over 16 GB or crashed | 1 of 150 | 0 of 150 |
+| Most resident memory used by the server | 8.5 GB | 2.2 GB |
+| Input tokens per run | 1,235K | 786K |
+| Seconds per run | 580 | 599 |
+
+Read the totals with care:
+
+- **Most of the gap is one rule.** The eval takes off points when a reply is over 30,000 characters.
+  That accounts for 13.7 of the 18.3 points. The DuckDB server has a higher limit of its own, which
+  `--max-chars` can lower; that was not tested.
+- **The eval was built for `df-agent`,** which was improved on these 50 questions. The DuckDB server
+  was not.
+- **The runs are from different days,** with different versions of Claude Code and other work on the
+  machine, so the times are only a rough guide.
+
+The new files are from H01, which asks the agent to export a table: DuckDB's read-only mode protects
+the database file, and `COPY` can still write other files. DuckDB was faster on 31 of the 50
+questions, and it got D06 right in one of its three runs, `df-agent` in none. Details are in
+[compare.md](eval/baselines/2026-12-23-m4/compare.md) and [eval/NOTES.md](eval/NOTES.md) (both
+Chinese).
+
 ## License
 
 Apache-2.0
