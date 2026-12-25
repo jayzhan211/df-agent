@@ -110,7 +110,7 @@ df-agent 還沒拿到的分：
 
 ## DataFusion 56.0.0 的觀察
 
-都是在這台機器上量的，沒有對外發表。2026-12-23 在 main（`3f47099ee7`，57.0.0-dev）上重跑過，結果與草稿見下一節。
+都是在這台機器上用 56.0.0 量的。2026-12-23 在 main（`3f47099ee7`，57.0.0-dev）上重跑過，結果、發表的內容與上游後續見「M4：上游草稿」。
 
 1. **Nested loop join 取消不掉。** `lineitem a JOIN orders b ON a.l_extendedprice > b.o_totalprice` 的 `count(*)` 設 2 秒期限，150 秒後還在跑：它在一次 poll 裡不會讓出執行權。
 2. **Window 運算子用的記憶體沒有完整記帳。** `sum(l_quantity) OVER (PARTITION BY l_returnflag)` 跑整張 lineitem，程序用了 7.5 GB，記憶體池只記到 0.8 GB。所以才需要整個程序的上限。
@@ -148,18 +148,19 @@ df-agent 還沒拿到的分：
 
 ## M4：上游草稿（2026-12-23）
 
-同一個測試程式分別用 56.0.0 與 main 編譯。編號是上一節的；草稿在 `eval/upstream/`，都還沒有發表。
+同一個測試程式分別用 56.0.0 與 main 編譯。編號是上一節的；草稿在 `eval/upstream/`，Jay 在 2026-12-23 修改後發表，以 GitHub 上的文字為準。「上游」與「處理」兩欄更新到 2026-12-25；「main 上的結果」仍是 `3f47099ee7` 的，兩個修正合併後沒有重跑。
 
 | 觀察 | main 上的結果 | 上游 | 處理 |
 | --- | --- | --- | --- |
 | 1 nested loop join 取消不掉 | 還在：取消後 20 秒仍在跑（只等到 20 秒） | #28543、#19358，已有人重現並寫好 patch | 不寫 |
-| 2 window 記憶體 | 還在：pool 0.6 GB、RSS 3.5 GB | #26707，PR #27868 進行中 | 不寫；這個 query 可以拿來測 #27868 |
-| 3 TopK 不用暫存檔 | 還在：1 GiB 下整張表排序跑得完，加上 `LIMIT 1 OFFSET 9999999` 就失敗 | #15538，alamb 說等有實際案例 | 留言草稿 `02-topk-spill-comment.md` |
+| 2 window 記憶體 | 還在：pool 0.6 GB、RSS 3.5 GB | #26707；`WindowAggExec` 的部分在 PR #27868，2026-12-24 已合併，`BoundedWindowAggExec` 會是另一個 PR | 不寫。#27868 是把記憶體記進 pool，超過上限會回 `ResourcesExhausted`，不是少用記憶體 |
+| 3 TopK 不用暫存檔 | 還在：1 GiB 下整張表排序跑得完，加上 `LIMIT 1 OFFSET 9999999` 就失敗 | #15538，alamb 說等有實際案例 | 已在 #15538 留言（草稿 `02-topk-spill-comment.md`）。Jay 認為這種情況很少見，只留下紀錄，沒有要求上游決定 |
 | 4 刪暫存檔很久 | 還在：8 GB 花 2.9 秒，時間在 `Drop` 裡同步的 `unlink` | 沒找到 | 不寫：直接 `rm` 5 GB 也要 2.7 秒，主要是檔案系統的成本，而且沒有 Linux 的數字 |
-| 5 暫存磁碟滿了是 `IoError` | 還在：sort、aggregate、sort-merge join、nested loop join 都是 | 沒找到；#21882 從 55.0.0 起刻意改的，當時只看了 DataFusion 自己的 operator | issue 草稿 `01-disk-quota-error.md` |
+| 5 暫存磁碟滿了是 `IoError` | 還在：sort、aggregate、sort-merge join、nested loop join 都是 | 沒找到；#21882 從 55.0.0 起刻意改的，當時只看了 DataFusion 自己的 operator | 已開 issue #28644（草稿 `01-disk-quota-error.md`）；修正的 PR #28659 在 2026-12-24 合併，它的端到端測試只有 sort |
 
 - **D06 中途那句超過 16 GB 的 query（「要問 Jay 的事」第 10 點）在 main 上已經修好**：不限記憶體時 RSS 峰值 1.8 GB，1 GiB 下也跑得完；56.0.0 1.4 秒就超過 6 GB。沒有查是哪個 PR 修的。
 - `date_diff` 建議成 `date_bin` 的問題，上游在 #27674 修了。
+- 升級到包含 #28659 的 DataFusion 之後，`df-agent` 不靠錯誤文字也會把暫存磁碟滿了歸到 `BUDGET_MEMORY`；但訊息要說出是磁碟滿了，還是得比對文字，因為兩種都是 `ResourcesExhausted`。升級後要重跑 eval。
 - M4 的目標是至少 3 份 issue 草稿，實際只有 1 份 issue 和 1 則留言，因為其他的上游已經有了、修好了，或證據不夠。
 
 ## 本機算出的 ClickBench 答案
